@@ -885,8 +885,157 @@ priv fn wasm_route_definite(s: str) -> CalculusResult fails { CalculusError } {
     mk_expr(.DefiniteIntegral, value, e_str)
 }
 
+
+priv fn bounded_trig(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Call(name, args) {
+        if (name == "sin" || name == "cos") && args.len() == 1u64 { return true }
+    }
+    false
+}
+
+priv fn squeeze_zero(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr, side: quotient_engine.ast.LimitSide) -> bool {
+    let factors: Vec<quotient_engine.ast.Expr> = []
+    match expr {
+        .Mul(items) => { for item in items { factors.push(item.clone()) } },
+        _ => return false,
+    }
+    let saw_bounded = false
+    let rest: Vec<quotient_engine.ast.Expr> = []
+    for factor in factors {
+        if bounded_trig(factor.clone()) { saw_bounded = true }
+        else { rest.push(factor.clone()) }
+    }
+    if !saw_bounded || rest.len() == 0u64 { return false }
+    let other: quotient_engine.ast.Expr = if rest.len() == 1u64 { rest[0u64].clone() } else { .Mul(rest) }
+    let got = try { quotient_engine.limits.limit(other, variable, point, side)? } catch { _ => return false }
+    got.value_text == "0"
+}
+
+
+priv fn as_number(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> {
+    if expr is .Num(v) { return .Some(v.clone()) }
+    .None
+}
+
+priv fn linear_coeff(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.rational.Rational> {
+    if expr is .Var(name) && name == variable { return .Some(quotient_engine.rational.Rational.one()) }
+    if expr is .Mul(items) && items.len() == 2u64 {
+        if items[0u64] is .Var(name) && name == variable { return as_number(items[1u64].clone()) }
+        if items[1u64] is .Var(name) && name == variable { return as_number(items[0u64].clone()) }
+    }
+    .None
+}
+
+priv fn reciprocal_shift(expr: quotient_engine.ast.Expr, variable: str) -> Option<quotient_engine.rational.Rational> {
+    let items: Vec<quotient_engine.ast.Expr> = []
+    match expr {
+        .Add(parts) => { for part in parts { items.push(part.clone()) } },
+        _ => return .None,
+    }
+    if items.len() != 2u64 { return .None }
+    let one = false
+    let coeff: Option<quotient_engine.rational.Rational> = .None
+    for item in items {
+        if as_number(item.clone()) is .Some(n) && quotient_engine.rational.Rational.to_str(n) == "1" { one = true }
+        else if item is .Div(a, b) {
+            let top = try { unbx(a)? } catch { _ => return .None }
+            let bottom = try { unbx(b)? } catch { _ => return .None }
+            if true {
+                if bottom is .Var(name) && name == variable { coeff = as_number(top.clone()) }
+            }
+        }
+    }
+    if one && coeff is .Some(c) { return .Some(c) }
+    .None
+}
+
+priv fn compound_limit(expr: quotient_engine.ast.Expr, variable: str, point: str) -> Option<quotient_engine.ast.Expr> {
+    if !(point == "inf" || point == "infinity" || point == "-inf" || point == "-infinity") { return .None }
+    if expr is .Pow(a, b) {
+        let base = try { unbx(a)? } catch { _ => return .None }
+        let exponent = try { unbx(b)? } catch { _ => return .None }
+        if true {
+            if reciprocal_shift(base.clone(), variable.clone()) is .Some(c) {
+                if linear_coeff(exponent.clone(), variable) is .Some(k) {
+                    let power = try { quotient_engine.rational.Rational.mul(c, k)? } catch { _ => return .None }
+                    if quotient_engine.rational.Rational.to_str(power.clone()) == "1" {
+                        return .Some(.Const(.E))
+                    }
+                    return .Some(.Pow(bx(.Const(.E)), bx(.Num(power))))
+                }
+            }
+        }
+    }
+    .None
+}
+
+
+priv fn replace_var(expr: quotient_engine.ast.Expr, name: str, value: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if expr is .Var(v) && v == name { return value.clone() }
+    if expr is .Neg(inner) {
+        let child = try { unbx(inner)? } catch { _ => return expr.clone() }
+        return .Neg(bx(replace_var(child, name, value.clone())))
+    }
+    if expr is .Add(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for item in items { out.push(replace_var(item.clone(), name, value.clone())) }
+        return .Add(out)
+    }
+    if expr is .Mul(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for item in items { out.push(replace_var(item.clone(), name, value.clone())) }
+        return .Mul(out)
+    }
+    if expr is .Div(a, b) {
+        let left = try { unbx(a)? } catch { _ => return expr.clone() }
+        let right = try { unbx(b)? } catch { _ => return expr.clone() }
+        return .Div(bx(replace_var(left, name, value.clone())), bx(replace_var(right, name, value.clone())))
+    }
+    if expr is .Pow(a, b) {
+        let base = try { unbx(a)? } catch { _ => return expr.clone() }
+        let exp = try { unbx(b)? } catch { _ => return expr.clone() }
+        return .Pow(bx(replace_var(base, name, value.clone())), bx(replace_var(exp, name, value.clone())))
+    }
+    if expr is .Call(fname, args) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        for arg in args { out.push(replace_var(arg.clone(), name, value.clone())) }
+        return .Call(fname.clone(), out)
+    }
+    expr.clone()
+}
+
+priv fn path_text(expr: quotient_engine.ast.Expr, variable: str, point: quotient_engine.ast.Expr) -> Option<str> {
+    let got = try { quotient_engine.limits.limit(expr, variable, point, .Both)? } catch { _ => return .None }
+    .Some(got.value_text)
+}
+
 priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
     let args = quotient_engine.shared.split_top_level(wasm_strip_fn(s), 44u8)
+    if args.len() == 5u64 {
+        let body = parse_one_expr(args[0u64].clone())?
+        let vx = req_var(args[1u64].clone())?
+        let vy = req_var(args[3u64].clone())?
+        let px = parse_one_expr(args[2u64].clone())?
+        let py = parse_one_expr(args[4u64].clone())?
+        let zero = num_i64(0)
+        let along_y = replace_var(body.clone(), vy.clone(), py.clone())
+        let along_x = replace_var(body.clone(), vx.clone(), px.clone())
+        let along_diag = replace_var(body.clone(), vy.clone(), .Var(vx.clone()))
+        let a = path_text(along_y, vx.clone(), px.clone())
+        let b = path_text(along_x, vy.clone(), py.clone())
+        let c = path_text(along_diag, vx.clone(), px.clone())
+        let _ = zero
+        if a is .Some(av) && b is .Some(bv) && av != bv {
+            return mk_txt(.Limit, "Does not exist", [], args[0u64].clone())
+        }
+        if a is .Some(av) && c is .Some(cv) && av != cv {
+            return mk_txt(.Limit, "Does not exist", [], args[0u64].clone())
+        }
+        if a is .Some(av) && b is .Some(bv) && c is .Some(cv) && av == bv && bv == cv {
+            return mk_txt(.Limit, av, [], args[0u64].clone())
+        }
+        fail .Unsupported("limit")
+    }
     let v = ""; let raw_pt = ""
     if args.len() == 2u64 {
         let sp = args[1u64].clone()
@@ -901,24 +1050,23 @@ priv fn wasm_route_limit(s: str) -> CalculusResult fails { CalculusError } {
         if lb == 43u8 { side = 1; pt_s = quotient_engine.shared.trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
         else if lb == 45u8 { side = -1; pt_s = quotient_engine.shared.trim_ws(raw_pt[0u64..raw_pt.len() - 1u64].clone()) }
     }
-    let e_str = args[0u64].clone(); let expr = parse_one_expr(e_str)?; let pt = eval_constant_f64(pt_s)?
-    if eval_at(expr.clone(), v, pt) is .Some(dv) { return mk_num(.Limit, dv, e_str) }
-    if expr is .Div(nb, db) {
-        let num = unbx(nb)?; let den = unbx(db)?
-        for _ in 0..3 {
-            if eval_at(num.clone(), v, pt) is .Some(n0) && eval_at(den.clone(), v, pt) is .Some(d0) && quotient_engine.shared.abs_f64(n0) < 1e-9 && quotient_engine.shared.abs_f64(d0) < 1e-9 {
-                num = wasm_diff(num, v)?; den = wasm_diff(den, v)?
-                if eval_at(.Div(bx(num.clone()), bx(den.clone())), v, pt) is .Some(lv) { return mk_num(.Limit, lv, e_str) }
-            } else { break }
+    let e_str = args[0u64].clone(); let expr = parse_one_expr(e_str)?
+    let point_expr = parse_one_expr(pt_s)?
+    let limit_side: quotient_engine.ast.LimitSide = if side > 0 { .Right } else if side < 0 { .Left } else { .Both }
+    let native = try { quotient_engine.limits.limit(expr.clone(), v.clone(), point_expr.clone(), limit_side)? } catch { _ => {
+        if squeeze_zero(expr.clone(), v.clone(), point_expr.clone(), limit_side) {
+            return mk_txt(.Limit, "0", [], e_str)
         }
+        if compound_limit(expr.clone(), v.clone(), pt_s.clone()) is .Some(value) {
+            return mk_expr(.Limit, value, e_str)
+        }
+        fail .Unsupported("limit")
+    } }
+    let latex = match native.value {
+        .Some(val) => try { quotient_engine.ast.to_latex(val)? } catch { _ => native.value_text.clone() },
+        .None => match native.kind { .PositiveInfinity => "+\\infty", .NegativeInfinity => "-\\infty", .DoesNotExist => "\\text{Does not exist}", .Finite => native.value_text.clone() },
     }
-    let rv = eval_at(expr.clone(), v, pt + 1e-7); let lv = eval_at(expr, v, pt - 1e-7)
-    let chosen: Option<f64> = if side > 0 { rv } else if side < 0 { lv } else if rv is .Some(r) && lv is .Some(l) && quotient_engine.shared.abs_f64(r - l) < 1e-2 * (1.0 + quotient_engine.shared.abs_f64(r)) { .Some(0.5 * (r + l)) } else { .None }
-    if chosen is .Some(val) {
-        if quotient_engine.shared.abs_f64(val) > 1e5 { return mk_txt(.Limit, if val > 0.0 { "+inf" } else { "-inf" }, [], e_str) }
-        return mk_num(.Limit, val, e_str)
-    }
-    mk_txt(.Limit, "Does not exist", [], e_str)
+    return CalculusResult { op: .Limit, text: native.value_text.clone(), latex: latex, numeric: match native.value { .Some(val) => eval_constant_opt(val), .None => [] }, verified: true, steps: native.steps }
 }
 
 priv fn is_sum_or_product(s: str) -> bool {
