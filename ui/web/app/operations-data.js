@@ -62,7 +62,7 @@ export const ROWS = [
   ['algebra.complete_square', 'Completing the square', 'Algebra', 'algebra', 'complete_square', null, EXPR_VAR, '', ['complete the square', 'vertex form'], 'expression', 'pack_pending'],
   ['algebra.polynomial_division', 'Polynomial division', 'Algebra', 'algebra', 'polynomial_division', null, [['expression', 'dividend', true], ['expression', 'divisor', true], [V, V, false]], '([])/([])', ['polynomial division', 'long division', 'synthetic division'], 'expression', 'pack_pending'],
   ['algebra.rationalize', 'Rationalize', 'Algebra', 'algebra', 'rationalize', null, EXPR, '', ['rationalize', 'conjugate', 'radicals'], 'expression', 'pack_pending'],
-  ['algebra.exponent_rules', 'Exponent rules', 'Algebra', 'algebra', 'simplify', null, EXPR, '', ['exponents', 'powers', 'exponent rules'], 'expression', 'ready'],
+  ['algebra.exponent_rules', 'Exponent rules', 'Algebra', 'rewrite', 'exponent_rules', null, EXPR, '', ['exponents', 'powers', 'exponent rules'], 'expression', 'ready'],
   ['algebra.log_properties', 'Logarithm properties', 'Algebra', 'algebra', 'simplify', null, EXPR, 'log([], [])', ['logarithms', 'log rules', 'expand log', 'condense log'], 'expression', 'ready'],
   ['algebra.solve_inequality', 'Solve inequality', 'Algebra', 'algebra', 'solve_inequality', null, [[EQ, 'inequality', true], [V, V, false]], '[] < []', ['inequality', 'solve inequality', 'interval'], 'solutions', 'ready'],
   ['algebra.solve_system', 'Solve system', 'Algebra', 'algebra', 'solve_system', null, [['list', 'equations', true]], '[], []', ['system', 'simultaneous equations', 'linear system'], 'solutions', 'ready'],
