@@ -7,7 +7,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 out=${1:-"$root/build/ui-web"}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
-cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,pack-loader.js,operation-registry.js,operations-data.js,operations-ui.js,math-doc.js,math-edit.js,math-serialize.js,math-linear.js,math-templates.js,math-render.js,math-typing.js,math-editor.js,keyboard-panel.js,keyboard-actions.js,graph-rail.js,app.css,graph3d-entry.js,graph3d-ui.js,graph3d-render.js,graph3d-camera.js,graph3d-scene.js,graph3d-labels.js,graph3d.css} "$out/"
+cp -- "$root/ui/web/app/"{app.js,engine.js,graph.js,mathfmt.js,solve.js,pack-loader.js,operation-registry.js,operations-data.js,operations-ui.js,math-doc.js,math-edit.js,math-serialize.js,math-linear.js,math-templates.js,math-render.js,math-typing.js,math-editor.js,keyboard-panel.js,keyboard-actions.js,graph-rail.js,graph-points.js,app.css,graph3d-entry.js,graph3d-ui.js,graph3d-render.js,graph3d-camera.js,graph3d-scene.js,graph3d-labels.js,graph3d.css} "$out/"
 
 cd -- "$root"
 export UI_WASM_LD=${UI_WASM_LD:-${BLOOD_WASM_LD:-$(command -v wasm-ld)}}

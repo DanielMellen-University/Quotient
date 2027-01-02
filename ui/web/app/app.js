@@ -1,6 +1,7 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
+import { MAX_POINT_LABEL, MAX_POINT_LIST, MAX_TABLE_COORDINATE, POINT_LABEL_CHOICES, analyzePointList, plotPointList, plotPointTable, pointList, resolvePointLabel, tableCoordinate, updatePointLabel } from './graph-points.js'
 import { esc, graphRowBadgesHtml, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
@@ -73,6 +74,11 @@ function setView(view) {
   for (const t of document.querySelectorAll('.tab')) t.setAttribute('aria-pressed', String(t.dataset.view === view))
   closeCurveMenu()
   if (view !== 'solve') layoutGraph()
+  else {
+    graph.pointHover = null
+    graph.pointSelected = null
+    syncPointInspectionStatus()
+  }
 }
 
 function getOperationSafe(id) {
@@ -437,6 +443,24 @@ function graphItemShell(r, preview, editor = '') {
     '<div class="row-item-preview"' + (r.visible ? '' : ' hidden') + '>' + preview + '</div></div>'
 }
 
+function pointLabelControls(r, hidden = false) {
+  const style = r.pointLabel
+  const select = (key, name) => '<label>' + name + '<select data-point-label="' + key + '">' +
+    Object.entries(POINT_LABEL_CHOICES[key]).map(([value, label]) =>
+      '<option value="' + value + '"' + (style[key] === value ? ' selected' : '') + '>' + label + '</option>').join('') +
+    '</select></label>'
+  return '<details class="point-label-controls"' + (hidden ? ' hidden' : '') +
+    '><summary>Point labels</summary><label>Label text<input data-point-label="text" type="text" maxlength="' +
+    MAX_POINT_LABEL + '" value="' + esc(style.text) + '" placeholder="Area: &#36;{a}"></label>' +
+    '<small>Use &#36;{a} for a live slider value.</small><div class="point-label-choices">' +
+    select('visibility', 'Visibility') + select('position', 'Position') + select('size', 'Size') +
+    '</div></details>'
+}
+
+function isInvalidTableCoordinate(text) {
+  return !!text.trim() && tableCoordinate(text) === null
+}
+
 function folderCollapseLabel(row) {
   return (row.collapsed ? 'Expand' : 'Collapse') + ' folder ' + row.number
 }
@@ -453,9 +477,17 @@ function notePreview(source) {
 
 function graphItemBody(r) {
   if (r.type === 'table') {
-    return graphItemShell(r, '<table class="row-table-preview" aria-label="Empty x and y table">' +
-      '<thead><tr><th scope="col">x</th><th scope="col">y</th></tr></thead>' +
-      '<tbody><tr><td>—</td><td>—</td></tr></tbody></table>')
+    return graphItemShell(r, '<table class="row-table-preview point-table" aria-label="x and y points for Table ' +
+      r.number + '"><thead><tr><th scope="col">x</th><th scope="col">y</th><th scope="col">Edit</th></tr></thead><tbody>' +
+      r.pointTable.map((pair, i) => '<tr>' + ['x', 'y'].map(axis =>
+        '<td><input type="text" inputmode="decimal" maxlength="' + MAX_TABLE_COORDINATE +
+        '" aria-label="' + axis + ' coordinate ' + (i + 1) + '" data-point-cell="' + axis +
+        '" data-point-index="' + i + '" aria-invalid="' + String(isInvalidTableCoordinate(pair[axis])) +
+        '" placeholder="—" value="' + esc(pair[axis]) + '"></td>').join('') +
+        '<td><button type="button" class="ghost point-table-delete" data-point-index="' + i +
+        '" aria-label="Remove coordinate row ' + (i + 1) + '">×</button></td></tr>').join('') +
+      '</tbody></table><button type="button" class="ghost point-table-add"' +
+      (r.pointTable.length >= MAX_POINT_LIST ? ' disabled' : '') + '>Add point</button>' + pointLabelControls(r))
   }
   if (r.type === 'folder') return graphItemShell(r, '<span class="row-kind-empty folder-count">' +
     folderCount(r) + '</span>', '<input class="folder-title" aria-label="Folder name ' +
@@ -471,7 +503,7 @@ function graphItemBody(r) {
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
     '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite">' +
-    '<div class="row-validation"><span></span></div><div class="row-plot"></div></div></div>'
+    '<div class="row-validation"><span></span></div><div class="row-plot"></div></div>' + pointLabelControls(r, true) + '</div>'
 }
 
 function renderRows() {
@@ -506,6 +538,15 @@ function renderRows() {
   refreshFolderRail()
   renderSliders()
   renderLegend()
+}
+
+function analyzeGraphRow(source) {
+  const pointSources = pointList(source)
+  if (!pointSources) return engine.analyze(source)
+  const params = analyzePointList(pointSources, engine)
+  return params === null
+    ? { state: 'invalid', hint: 'A point list needs coordinate pairs, such as [(1,2),(3,4)].' }
+    : { state: 'valid', kind: 'point', params, pointSources, hint: 'Point list' }
 }
 
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
@@ -569,9 +610,12 @@ function refreshFolderRail() {
 
 function renderSub(r) {
   if (!isGraphExpression(r)) return
-  const plot = rowEl(r)?.querySelector('.row-plot')
+  const el = rowEl(r)
+  const plot = el?.querySelector('.row-plot')
   if (!plot) return
-  const a = engine.analyze(r.source)
+  const a = analyzeGraphRow(r.source)
+  const controls = el.querySelector('.point-label-controls')
+  if (controls) controls.hidden = a.state !== 'valid' || a.kind !== 'point'
   let html = ''
   if (a.state === 'invalid') html = '<span>' + esc(a.hint) + '</span>'
   if (a.state === 'valid') {
@@ -653,6 +697,10 @@ function loadGraphPack() {
   })
 }
 
+function graphPointStyle(row, bound) {
+  return { ...row.pointLabel, text: resolvePointLabel(row.pointLabel.text, bound, fmt) }
+}
+
 function resample(coarse) {
   if (state.view === 'solve' || graph.w <= 1) return
   loadGraphPack()
@@ -662,8 +710,14 @@ function resample(coarse) {
   const wide = graph.bounds(0.5)
   const curves = []
   for (const r of state.rows) {
-    if (!isGraphExpression(r) || !graphRowShown(state.rows, r) || !r.source.trim()) continue
-    const a = engine.analyze(r.source)
+    if (!graphRowShown(state.rows, r)) continue
+    if (r.type === 'table') {
+      const plot = plotPointTable(r.pointTable)
+      if (plot.ok) curves.push({ ...plot, id: r.id, color: r.color, pointStyle: graphPointStyle(r, b) })
+      continue
+    }
+    if (!isGraphExpression(r) || !r.source.trim()) continue
+    const a = analyzeGraphRow(r.source)
     if (a.state !== 'valid' || a.kind === 'slider') continue
     const params = a.params.map(p => p + '=' + b[p]).join(',')
     const key = engine.angleMode + '|' + r.source + '|' + params + '|' + (a.kind === 'point' ? JSON.stringify(b) : '')
@@ -673,12 +727,19 @@ function resample(coarse) {
       const heavy = a.kind === 'implicit' || a.kind === 'inequality'
       const useCoarse = coarse && heavy
       const area = heavy ? graph.bounds(0.1) : wide
-      const res = engine.plot(r.source, area, useCoarse)
+      const res = a.pointSources ? plotPointList(a.pointSources, engine, area) : engine.plot(r.source, area, useCoarse)
       r.cache = { ...res, view: area, scale: graph.scale, coarse: useCoarse, angleMode: engine.angleMode }
       r.key = key
       if (!c || c.ok !== res.ok) renderSub(r)
     }
-    if (r.cache.ok) curves.push({ id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments, fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints, dashed: r.dashed || r.cache.strict })
+    if (r.cache.ok) {
+      const pointStyle = r.cache.kind === 'point' ? graphPointStyle(r, b) : null
+      curves.push({
+        id: r.id, color: r.color, kind: r.cache.kind, segments: r.cache.segments,
+        fill: r.cache.fill, rects: r.cache.rects, endpoints: r.cache.endpoints,
+        dashed: r.dashed || r.cache.strict, pointStyle, pointKeys: r.cache.pointKeys,
+      })
+    }
   }
   if (graph.selected && !curves.some(curve => curve.id === graph.selected)) closeCurveMenu()
   if (graph.hover && graph.curves.some(old => !curves.some(curve => curve.id === old.id))) {
@@ -686,6 +747,9 @@ function resample(coarse) {
     graph.canvas.classList.remove('on-curve')
   }
   graph.curves = curves
+  if (!graph.pointByKey(graph.pointSelected)) graph.pointSelected = null
+  if (!graph.pointByKey(graph.pointHover)) graph.pointHover = null
+  syncPointInspectionStatus()
   if (coarse) {
     clearTimeout(settleTimer)
     settleTimer = setTimeout(guard(() => resample(false)), 160)
@@ -722,6 +786,9 @@ function graphThis() {
   const region = plan.region ? addRow(tidy(plan.region)) : null
   state.active = state.rows[0] ? state.rows[0].id : 0
   const pinnedRows = state.rows.filter(row => row.pinned).map(row => row.id)
+  graph.pointSelected = null
+  graph.pointHover = null
+  syncPointInspectionStatus()
   graph.pins = plan.pins.map(p => ({ ...p, rowIds: pinnedRows }))
   // Definite-integral shading belongs to the integrand, not to whichever
   // unrelated curve happens to be first after a reorder or folder hide.
@@ -801,6 +868,16 @@ function runCurveAction(index) {
 }
 
 /* Pointer handling */
+function syncPointInspectionStatus() {
+  const live = $('point-inspection-status')
+  const point = graph.pointByKey(graph.pointSelected)
+  const style = point?.curve.pointStyle
+  const text = point
+    ? [style?.visibility === 'hidden' ? '' : style?.text?.trim(), '(' + fmt(point.x, 3) + ', ' + fmt(point.y, 3) + ')'].filter(Boolean).join(' ')
+    : ''
+  if (live.textContent !== text) live.textContent = text
+}
+
 function wireGraph() {
   const cv = graph.canvas
   const pointers = new Map()
@@ -828,9 +905,18 @@ function wireGraph() {
     }
     if (drag && pointers.has(e.pointerId)) {
       pointers.set(e.pointerId, [x, y])
-      if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 4) { drag.moved = true; cv.classList.add('dragging'); closeCurveMenu(); graph.hover = null }
+      if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) > 4) { drag.moved = true; cv.classList.add('dragging'); closeCurveMenu(); graph.hover = null; graph.pointHover = null }
       if (drag.moved) { graph.pan(x - drag.x, y - drag.y); resample(true) }
       drag.x = x; drag.y = y
+      return
+    }
+    const point = graph.hitPoint(x, y)
+    const wasPoint = graph.pointHover
+    graph.pointHover = point
+    if (point) {
+      cv.classList.add('on-curve')
+      graph.hover = null
+      redraw()
       return
     }
     const poi = graph.hitPoi(x, y)
@@ -838,7 +924,7 @@ function wireGraph() {
     const sel = graph.curves.find(c => c.id === graph.selected)
     const next = poi ? { x: poi.x, y: poi.y, color: sel ? sel.color : 0 } : hit ? { x: hit.x, y: hit.y, color: hit.color } : null
     cv.classList.toggle('on-curve', !!next)
-    if (next || graph.hover) { graph.hover = next; redraw() }
+    if (next || graph.hover || wasPoint) { graph.hover = next; redraw() }
   }))
   const up = guard(e => {
     const [x, y] = local(e)
@@ -848,6 +934,17 @@ function wireGraph() {
     const moved = drag.moved
     drag = null
     if (moved || e.type === 'pointercancel') return
+    const point = graph.hitPoint(x, y)
+    const pinned = graph.pointSelected
+    graph.pointSelected = point && (!pinned || pinned.id !== point.id || pinned.key !== point.key) ? point : null
+    syncPointInspectionStatus()
+    if (point) {
+      closeCurveMenu()
+      graph.hover = null
+      if (!graph.pointSelected) graph.pointHover = null
+      redraw()
+      return
+    }
     const poi = graph.hitPoi(x, y)
     if (poi) {
       graph.pins.push({ x: poi.x, y: poi.y, label: '(' + fmt(poi.x, 3) + ', ' + fmt(poi.y, 3) + ')', closed: true, rowIds: [graph.selected] })
@@ -861,7 +958,14 @@ function wireGraph() {
   })
   cv.addEventListener('pointerup', up)
   cv.addEventListener('pointercancel', up)
-  cv.addEventListener('pointerleave', () => { $('readout').hidden = true; if (graph.hover) { graph.hover = null; redraw() } })
+  cv.addEventListener('pointerleave', () => {
+    $('readout').hidden = true
+    if (graph.hover || graph.pointHover) {
+      graph.hover = null
+      graph.pointHover = null
+      redraw()
+    }
+  })
   cv.addEventListener('wheel', guard(e => {
     e.preventDefault()
     const [x, y] = local(e)
@@ -1155,6 +1259,20 @@ function wireRail() {
   wirePointerReorder(rows, rowOf)
   rows.addEventListener('input', guard(e => {
     const r = rowOf(e.target)
+    if (r?.type === 'table' && e.target.matches('[data-point-cell]')) {
+      const axis = e.target.dataset.pointCell
+      const cell = r.pointTable[Number(e.target.dataset.pointIndex)]
+      if (cell && (axis === 'x' || axis === 'y')) {
+        cell[axis] = e.target.value.slice(0, MAX_TABLE_COORDINATE)
+        e.target.setAttribute('aria-invalid', String(isInvalidTableCoordinate(cell[axis])))
+        resample(false)
+      }
+      return
+    }
+    if (r && e.target.matches('[data-point-label]')) {
+      if (updatePointLabel(r.pointLabel, e.target.dataset.pointLabel, e.target.value)) resample(false)
+      return
+    }
     if (r?.type === 'note' && e.target.matches('.note-input')) {
       r.source = e.target.value.slice(0, GRAPH_NOTE_LIMIT)
       rowEl(r).querySelector('.row-item-preview').innerHTML = notePreview(r.source)
@@ -1166,6 +1284,8 @@ function wireRail() {
     }
     if (!r || !isGraphExpression(r) || !e.target.matches('.row-input')) return
     r.source = e.target.value
+    if (graph.pointSelected?.id === r.id) graph.pointSelected = null
+    if (graph.pointHover?.id === r.id) graph.pointHover = null
     r.label = ''
     r.dashed = false
     if (r.pinned) { r.pinned = false; clearPins() }
@@ -1184,6 +1304,25 @@ function wireRail() {
     const b = e.target.closest('button')
     const r = b && rowOf(b)
     if (!r) return
+    if (r.type === 'table' && (b.classList.contains('point-table-add') || b.classList.contains('point-table-delete'))) {
+      let index = Number(b.dataset.pointIndex)
+      if (b.classList.contains('point-table-add')) {
+        if (r.pointTable.length >= MAX_POINT_LIST) return
+        index = r.pointTable.length
+        r.pointTable.push({ x: '', y: '' })
+      } else {
+        if (!Number.isSafeInteger(index) || !r.pointTable[index]) return
+        r.pointTable.splice(index, 1)
+        if (!r.pointTable.length) r.pointTable.push({ x: '', y: '' })
+        if (graph.pointSelected?.id === r.id) graph.pointSelected = null
+        if (graph.pointHover?.id === r.id) graph.pointHover = null
+        index = Math.min(index, r.pointTable.length - 1)
+      }
+      renderRows()
+      rowEl(r).querySelector('[data-point-index="' + index + '"][data-point-cell="x"]').focus()
+      resample(false)
+      return
+    }
     if (b.classList.contains('folder-collapse') && r.type === 'folder') {
       cancelRailDrag()
       setKeyboardMove(null)
@@ -1198,7 +1337,7 @@ function wireRail() {
       b.title = visibilityLabel(r)
       announceGraphItem(r, r.visible ? 'shown' : 'hidden')
       refreshFolderRail()
-      if (!isGraphExpression(r) && r.type !== 'folder') return
+      if (!isGraphExpression(r) && r.type !== 'folder' && r.type !== 'table') return
       renderLegend()
     } else if (b.classList.contains('del')) {
       const removedEl = rowEl(r)
@@ -1398,7 +1537,13 @@ function wireShell() {
   $('opt-polar').addEventListener('change', e => { graph.polarGrid = e.target.checked; redraw() })
   $('opt-trace').addEventListener('change', e => { state.trace = e.target.checked; graph.hover = null; redraw() })
   document.addEventListener('keydown', guard(e => {
-    if (e.key === 'Escape') { showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); showPalette(false); return }
+    if (e.key === 'Escape') {
+      showMenu(false); showSettings(false); closeCurveMenu(); showSeeAll(false); showPalette(false)
+      graph.pointSelected = null
+      graph.pointHover = null
+      syncPointInspectionStatus()
+      return
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK') { e.preventDefault(); showPalette($('command-palette').hidden); return }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       const n = /^(?:Digit|Numpad)([123])$/.exec(e.code)

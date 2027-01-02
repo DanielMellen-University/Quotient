@@ -59,6 +59,8 @@ export class GraphView {
     this.bands = []
     this.pois = []
     this.hover = null
+    this.pointHover = null
+    this.pointSelected = null
     this.selected = 0
     this.showGrid = true
     this.polarGrid = false
@@ -133,6 +135,8 @@ export class GraphView {
     this.drawEndpoints(c, p)
     this.drawPois(c, p)
     this.drawPins(c, p)
+    this.drawPointLabels(c, p)
+    this.drawInspectedPoints(c, p)
     if (this.hover) this.drawHover(c, p)
   }
 
@@ -317,10 +321,15 @@ export class GraphView {
     }
   }
 
-  pill(c, p, label, x, y, color, placed) {
-    c.font = '600 12.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif'
-    const w = Math.ceil(c.measureText(label).width) + 20, h = 26
+  pill(c, p, label, x, y, color, placed, style = null) {
+    const size = style?.size === 'small' ? 11 : style?.size === 'large' ? 16 : 12.5
+    c.font = '600 ' + size + 'px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif'
+    const measured = Math.ceil(c.measureText(label).width) + 20
+    const w = style ? Math.min(measured, Math.max(22, this.w - 12)) : measured
+    const h = style ? Math.max(26, Math.ceil(size * 2)) : 26
     const spots = [[x - w / 2, y - h - 12], [x - w / 2, y + 12], [x + 12, y - h / 2], [x - w - 12, y - h / 2], [x + 8, y - h - 10], [x - w - 8, y - h - 10], [x + 8, y + 10], [x - w - 8, y + 10]]
+    const preferred = ['above', 'below', 'right', 'left'].indexOf(style?.position)
+    if (preferred > 0) spots.unshift(spots.splice(preferred, 1)[0])
     let best = null
     for (const [sx, sy] of spots) {
       const r = { x: Math.min(Math.max(sx, 6), this.w - w - 6), y: Math.min(Math.max(sy, 6), this.h - h - 6), w, h }
@@ -338,7 +347,8 @@ export class GraphView {
     c.restore()
     c.lineWidth = 1.25; c.strokeStyle = color || p.pillBorder; c.stroke()
     c.fillStyle = p.pillText; c.textAlign = 'center'; c.textBaseline = 'middle'
-    c.fillText(label, best.x + w / 2, best.y + h / 2 + 0.5)
+    if (style) c.fillText(label, best.x + w / 2, best.y + h / 2 + 0.5, w - 12)
+    else c.fillText(label, best.x + w / 2, best.y + h / 2 + 0.5)
   }
 
   dot(c, p, x, y, color, closed = true, r = 5.5) {
@@ -365,6 +375,19 @@ export class GraphView {
     this.placed = placed
   }
 
+  drawPointLabels(c, p) {
+    const placed = this.placed || []
+    for (const curve of this.curves) {
+      const style = curve.pointStyle
+      if (curve.kind !== 'point' || style?.visibility !== 'always' || !style.text.trim()) continue
+      const color = curveColor(this.theme, curve.color)
+      for (const [wx, wy] of curve.segments) {
+        const x = this.sx(wx), y = this.sy(wy)
+        if (this.visible(x, y)) this.pill(c, p, style.text, x, y, color, placed, style)
+      }
+    }
+  }
+
   drawPois(c, p) {
     for (const q of this.pois) {
       const x = this.sx(q.x), y = this.sy(q.y)
@@ -381,10 +404,53 @@ export class GraphView {
     this.pill(c, p, '(' + fmt(h.x, 3) + ', ' + fmt(h.y, 3) + ')', x, y, color, (this.placed || []).slice())
   }
 
+  pointByKey(ref) {
+    if (!ref) return null
+    const curve = this.curves.find(value => value.kind === 'point' && value.id === ref.id)
+    if (!curve) return null
+    const index = curve.pointKeys ? curve.pointKeys.indexOf(ref.key) : ref.key
+    const pair = curve.segments[index]
+    return pair ? { curve, x: pair[0], y: pair[1] } : null
+  }
+
+  drawInspectedPoints(c, p) {
+    const pinned = this.pointSelected, hovered = this.pointHover
+    const same = pinned && hovered && pinned.id === hovered.id && pinned.key === hovered.key
+    for (const ref of [pinned, ...(same ? [] : [hovered])]) {
+      const point = this.pointByKey(ref)
+      if (!point) continue
+      const { curve, x: wx, y: wy } = point
+      const x = this.sx(wx), y = this.sy(wy)
+      if (!this.visible(x, y)) continue
+      const color = curveColor(this.theme, curve.color), style = curve.pointStyle
+      const coords = '(' + fmt(wx, 3) + ', ' + fmt(wy, 3) + ')'
+      const label = style?.visibility === 'inspect' ? style.text.trim() : ''
+      this.dot(c, p, x, y, color, true, 6.5)
+      this.pill(c, p, label ? label + '  ' + coords : coords, x, y, color, this.placed || [], style)
+    }
+  }
+
+  hitPoint(px, py, radius = 10) {
+    let best = null, distance = radius * radius
+    // Later rows paint on top; use that order for overlapping points.
+    for (let i = this.curves.length - 1; i >= 0; i--) {
+      const curve = this.curves[i]
+      if (curve.kind !== 'point') continue
+      for (const [index, [x, y]] of curve.segments.entries()) {
+        const d = (this.sx(x) - px) ** 2 + (this.sy(y) - py) ** 2
+        if (d >= distance) continue
+        distance = d
+        best = { id: curve.id, key: curve.pointKeys?.[index] ?? index }
+      }
+    }
+    return best
+  }
+
   // Nearest point on any curve within radius pixels.
   hit(px, py, radius = 10) {
     let best = null, bestD = radius * radius
     for (const curve of this.curves) {
+      if (curve.kind === 'point') continue
       for (const seg of curve.segments) {
         for (let i = 0; i < seg.length; i += 2) {
           const ax = this.sx(seg[i]), ay = this.sy(seg[i + 1])

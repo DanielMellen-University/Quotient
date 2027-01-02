@@ -1,4 +1,5 @@
 // Model helpers for the graph expression list. No DOM or engine calls here.
+import { POINT_LABEL_DEFAULTS } from './graph-points.js'
 import { esc, mathHtml } from './mathfmt.js'
 export const GRAPH_ITEM_TYPES = Object.freeze([
   Object.freeze({ id: 'expression', label: 'Expression', key: 'e' }),
@@ -24,6 +25,8 @@ export function appendGraphRow(state, source = '', opts = {}) {
   const row = {
     id: state.nextId++, number: state.nextNumber++, type, source, color: opts.color ?? color,
     parentId: null, visible: true, dashed: !!opts.dashed, label: opts.label || '', cache: null, key: '',
+    pointLabel: { ...POINT_LABEL_DEFAULTS },
+    ...(type === 'table' ? { pointTable: [{ x: '', y: '' }] } : {}),
   }
   if (type === 'folder') Object.assign(row, { title: '', collapsed: false })
   state.rows.push(row)
