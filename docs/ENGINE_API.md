@@ -597,6 +597,40 @@ The algebra pack accepts the complete_square operation. The input is a quadratic
 
 The same operation is available as algebra.complete_square on wire protocol v2. It is not part of the standalone engine dispatch.
 
+## Arithmetic
+
+The standalone engine and the algebra pack accept the arithmetic operation. The input is a numeric expression, or one named call. The result holds text, the exact answer, and the steps.
+
+A numeric expression is evaluated one operation at a time in the order of operations: parentheses first, then exponents, then multiplication and division from the left, then addition and subtraction from the left. Mixed numbers such as 2 1/3 are rewritten as improper fractions first. Fractions with different denominators are rewritten over their least common denominator before they are added or subtracted. A fraction that is not in lowest terms is reduced at the end.
+
+Named calls:
+
+- to_mixed(x) writes x as a mixed number, and to_improper(x) writes a mixed number as an improper fraction.
+- to_decimal(x) writes the decimal expansion, with a repeating block in parentheses. to_fraction(x) writes the exact fraction.
+- round(x, places) rounds half away from zero to the given number of decimal places.
+- ratio(a, b) simplifies a ratio, and compare_ratio(a, b, c, d) says whether a:b is less than, equal to, or greater than c:d.
+- proportion(a, b, c) solves a/b = c/x for x.
+- percent_of(p, w) and percent_part(p, w) compute p percent of w. percent_change(old, new) gives the percent change. percent_whole(part, p) finds the whole when part is p percent of it.
+- simple_interest(principal, rate, time) gives the simple interest.
+- compound_interest(principal, rate, n, time) gives the compound interest, and future_value(principal, rate, n, time) gives the amount, with n compoundings per year. present_value(amount, rate, n, time) gives the present value. The number of periods n * time must be a whole number.
+
+Division by zero is reported as UNDEFINED. The same operation is available as algebra.arithmetic on wire protocol v2.
+
+## Number theory
+
+The standalone engine and the algebra pack accept the number_theory operation. The result holds text and the steps.
+
+- factors(n) lists every divisor of n, including negative divisors, and reports the even, odd, positive, and negative divisors and the biggest divisor.
+- factor(n) writes the prime factorization with exponents, splitting off one prime factor per step. Negative n starts with -1.
+- gcd(a, b, ...) and lcm(a, b, ...) work on two or more integers. The gcd steps show the Euclidean algorithm.
+- mod(a, n) gives the remainder from 0 to n - 1.
+- modpow(a, e, n) gives a^e mod n. A negative exponent uses the modular inverse.
+- inverse(a, n) gives the inverse of a modulo n, with Euclidean algorithm steps.
+- congruence(a, b, n) solves a x = b (mod n) and lists every solution modulo n, or says no solution.
+- base(x, to) converts a base 10 integer to another base, and base(x, from, to) converts between bases 2 to 36. x can be a fraction, and digits that are not valid for the base are rejected.
+
+Zero is reported as UNDEFINED where the operation is not defined. The same operation is available as algebra.number_theory on wire protocol v2.
+
 ## Quadratic equations
 
 `quotient_engine.api.solve_quadratic(source)` solves one equation of degree

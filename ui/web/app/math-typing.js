@@ -90,8 +90,9 @@ function lex(source) {
     if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
     if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
     if ('+-*/^_()!,[]{}|'.includes(ch)) { tokens.push({ type: ch, text: ch, start, end: i + 1 }); i++; continue }
-    tokens.push({ type: 'symbol', text: ch, start, end: i + 1 })
-    i++
+    const scalar = String.fromCodePoint(source.codePointAt(i))
+    tokens.push({ type: 'symbol', text: scalar, start, end: i + scalar.length })
+    i += scalar.length
   }
   tokens.push({ type: 'eof', text: '', start: source.length, end: source.length })
   return tokens
@@ -576,7 +577,7 @@ export function documentFromTyping(text) {
   // Anything left (unbalanced closers) is appended as symbols.
   while (parser.peek().type !== 'eof') {
     const t = parser.next()
-    children.push(token(t.text || t.type, 'symbol'))
+    children.push(span(token(t.text || t.type, 'symbol'), t.start, t.end))
   }
   const doc = createDocument(children.length ? children : undefined)
   doc.caret = { path: [], offset: children.length }

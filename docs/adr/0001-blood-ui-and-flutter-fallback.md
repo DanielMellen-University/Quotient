@@ -3,10 +3,9 @@
 **Status:** Accepted. QT-009 measured GO on December 24, 2026; see
 [docs/UI_SPIKE.md](../UI_SPIKE.md). The Flutter fallback stays dormant.
 
-**Source:** The [approved design plan](../DESIGN.md) is a verbatim mirror of
-[AgentBoard revision 1f352149f10d90b250c676b7e5c9414d77d327c4][source],
-approved December 23, 2026. The source file's Git blob is
-`a5ef615dacea63aa634fb8da35e29eb781575f6e`.
+**Source:** Daniel approved the original design plan on December 23, 2026
+(Git blob `a5ef615dacea63aa634fb8da35e29eb781575f6e`). The
+[local design plan](../DESIGN.md) records that design.
 
 ## Decision
 
@@ -39,5 +38,3 @@ QT-016. The fallback is **Flutter 3.50.4 web**, not a rewrite of
 
 No toolkit installation, Flutter scaffold, or go/no-go result is part of
 QT-002. The full acceptance details stay in section 4 of the design plan.
-
-[source]: https://github.com/DanielMellen-University/AgentBoard/blob/1f352149f10d90b250c676b7e5c9414d77d327c4/plans/QUOTIENT.md
