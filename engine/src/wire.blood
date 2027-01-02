@@ -71,7 +71,9 @@ pub fn handle_request(request: [u8]) -> str {
             envelope = move changed
         }
     }
-    let response = if envelope.op == "matrix" {
+    let response = if envelope.op == "arithmetic" {
+        arithmetic_operation(envelope.input)
+    } else if envelope.op == "matrix" {
         matrix_operation(envelope.input)
     } else if envelope.op == "parse" {
         parse_or_format(envelope.input, false)
@@ -842,4 +844,19 @@ pub fn quotient_eval_batch_angle(expr: [u8], xs: [f64], out_ptr: u32, angle: u32
     let bytes = match eval_batch_angle(expr, xs, mode) { .Ok(b) => b, .Err(code) => return code }
     if count > 0u64 { let _ = BatchMem.copy(out_ptr, bytes.view_of()) }
     BATCH_OK
+}
+
+priv fn arithmetic_operation(input: str) -> str {
+    let solved = match (try { quotient_engine.arithmetic.evaluate(input)? }) {
+        .Ok(value) => value,
+        .Err(quotient_engine.arithmetic.ArithError.DivisionByZero) => return fail_req("UNDEFINED", "Division by zero"),
+        .Err(quotient_engine.arithmetic.ArithError.Parse) => return fail_req("INVALID_REQUEST", "Could not parse the arithmetic input"),
+        .Err(_) => return fail_req("UNSUPPORTED", "Could not evaluate the arithmetic input"),
+    }
+    let steps = try { solved.steps.to_json()? } catch { _ => return fail_req("LIMIT", "The steps exceed the display limits") }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"text\":")
+    quotient_engine.json.write_string(mut out, solved.text)
+    out.push_byte(125u8)
+    success_with_steps(std.bytes.Bytes.into_str(move out) ?? "{}", steps)
 }
