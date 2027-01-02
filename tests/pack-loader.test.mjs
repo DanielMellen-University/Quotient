@@ -259,3 +259,10 @@ test('error messages name the pack', () => {
   assert.match(packErrorMessage('linalg', 'network'), /linear algebra pack/)
   assert.match(packErrorMessage('graph3d', 'instantiate'), /3D graphing pack/)
 })
+
+test('exponent requests route to the rewrite pack', () => {
+  assert.equal(packForSolve('scientific(12300)'), 'rewrite')
+  assert.equal(packForSolve('exponents(x^2 * x^3)'), 'rewrite')
+  assert.equal(packForSolve('x^2 * x^3'), 'algebra')
+  assert.match(packErrorMessage('rewrite', 'network'), /rewrite pack/)
+})
