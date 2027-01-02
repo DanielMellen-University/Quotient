@@ -884,6 +884,17 @@ grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]
 printf '%s\n' '+ node scripts/check-linalg-pack.mjs QUOTIENT_LINALG.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
 node "$root/scripts/check-linalg-pack.mjs" "$out/quotient_linalg.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
 
+# QT-152: build the rewrite topic pack, run its Blood unit tests, and check
+# its size budget, ABI, and exponent rule answers.
+printf '%s\n' '+ blood build quotient_rewrite --target wasm32-unknown-unknown --emit cdylib --opt z -o OUTPUT_DIR/quotient_rewrite.wasm'
+(cd -- "$root" && BLOOD_WASM_LD="$root/scripts/wasm-ld-rewrite.sh" blood build quotient_rewrite --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/quotient_rewrite.wasm")
+python3 "$root/scripts/optimize-wasm.py" "$out/quotient_rewrite.wasm"
+printf '%s\n' '+ BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/rewrite'
+(cd -- "$root" && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --show-output packs/rewrite) 2>&1 | tee "$out/test-rewrite-pack.log"
+grep -Eq '^ok listed=0 picked=[1-9][0-9]* executed=[1-9][0-9]* passed=[1-9][0-9]* failed=0 skipped=0 refused=0[[:space:]]*$' "$out/test-rewrite-pack.log"
+printf '%s\n' '+ node scripts/check-rewrite-pack.mjs QUOTIENT_REWRITE.WASM QUOTIENT_ENGINE.WASM QUOTIENT_CORE.WASM'
+node "$root/scripts/check-rewrite-pack.mjs" "$out/quotient_rewrite.wasm" "$out/quotient_engine.wasm" "$out/quotient_core.wasm"
+
 printf '%s\n' '+ node --test tests/size-budget.test.mjs'
 node --test "$root/tests/size-budget.test.mjs"
 printf '%s\n' '+ node --test tests/size-budget-docs.test.mjs'

@@ -124,6 +124,11 @@ test('operations route to the pack that owns their category', () => {
   }
   for (const op of OPERATIONS) {
     if (op.id === 'solve.auto') continue
+    // QT-152: exponent rules moved to the rewrite topic pack.
+    if (op.id === 'algebra.exponent_rules') {
+      assert.equal(op.pack, 'rewrite')
+      continue
+    }
     assert.equal(op.pack, expect[op.category], op.id + ' is in pack ' + op.pack)
   }
   assert.equal(operationsForPack('core').length, 1)

@@ -290,6 +290,10 @@ node "$root/scripts/check-graph2d-pack.mjs" "$out/web/packs/quotient_graph2d.was
 # QT-265: linalg pack matrix parity through the pack loader, served from packs/.
 printf '%s\n' '+ node scripts/check-linalg-pack.mjs WEB/packs/quotient_linalg.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
 node "$root/scripts/check-linalg-pack.mjs" "$out/web/packs/quotient_linalg.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
+
+# QT-152: rewrite topic pack through the pack loader, served from packs/.
+printf '%s\n' '+ node scripts/check-rewrite-pack.mjs WEB/packs/quotient_rewrite.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
+node "$root/scripts/check-rewrite-pack.mjs" "$out/web/packs/quotient_rewrite.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
 # QT-124: report the shipped packs, first-paint download, and whole web bundle.
 printf '%s\n' '+ node scripts/size-report.mjs --web WEB QUOTIENT_ENGINE.WASM'
 node "$root/scripts/size-report.mjs" --web "$out/web" "$engine_wasm"

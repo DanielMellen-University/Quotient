@@ -34,11 +34,11 @@ test('pack URLs are relative to the module and stay under /Quotient/', () => {
 
 test('the catalog matches the architecture pack names', () => {
   assert.deepEqual(Object.values(PACKS).map(p => p.file), [
-    'quotient_core.wasm', 'quotient_algebra.wasm', 'quotient_calculus.wasm', 'quotient_linalg.wasm',
+    'quotient_core.wasm', 'quotient_algebra.wasm', 'quotient_calculus.wasm', 'quotient_linalg.wasm', 'quotient_rewrite.wasm',
     'quotient_discrete.wasm', 'quotient_graph2d.wasm', 'quotient_graph3d.wasm',
   ])
-  assert.deepEqual([...SHIPPED], ['core', 'algebra', 'calculus', 'graph2d', 'linalg'])
-  assert.deepEqual([...DOMAIN_PACKS], ['algebra', 'calculus', 'linalg', 'discrete', 'graph2d', 'graph3d'])
+  assert.deepEqual([...SHIPPED], ['core', 'algebra', 'calculus', 'graph2d', 'linalg', 'rewrite'])
+  assert.deepEqual([...DOMAIN_PACKS], ['algebra', 'calculus', 'linalg', 'rewrite', 'discrete', 'graph2d', 'graph3d'])
 })
 
 test('web app sources use only relative asset paths and imports', () => {
@@ -258,4 +258,11 @@ test('the packs query lists known domain packs only', () => {
 test('error messages name the pack', () => {
   assert.match(packErrorMessage('linalg', 'network'), /linear algebra pack/)
   assert.match(packErrorMessage('graph3d', 'instantiate'), /3D graphing pack/)
+})
+
+test('exponent requests route to the rewrite pack', () => {
+  assert.equal(packForSolve('scientific(12300)'), 'rewrite')
+  assert.equal(packForSolve('exponents(x^2 * x^3)'), 'rewrite')
+  assert.equal(packForSolve('x^2 * x^3'), 'algebra')
+  assert.match(packErrorMessage('rewrite', 'network'), /rewrite pack/)
 })

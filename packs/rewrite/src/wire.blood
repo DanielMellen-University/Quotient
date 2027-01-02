@@ -1,0 +1,141 @@
+namespace quotient_rewrite.wire
+
+/// Render a success envelope around an already-rendered result object.
+/// Operations without an explanation retain the original empty array.
+pub fn success(result: str) -> str { success_with_steps(result, "[]") }
+
+priv fn success_with_steps(result: str, steps: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"ok\":true,\"result\":")
+    out.push_str(result)
+    out.push_str(",\"steps\":")
+    out.push_str(steps)
+    out.push_str(",\"error\":null}")
+    std.bytes.Bytes.into_str(move out) ?? output_limit_fallback()
+}
+
+priv fn output_limit_fallback() -> str {
+    "{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":\"OUTPUT_LIMIT\",\"message\":\"Response could not be rendered\",\"start\":0,\"end\":0}}"
+}
+
+/// Render a failure envelope with the v1 error fields.
+pub fn failure(error: quotient_engine.json.RequestError) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
+    quotient_engine.json.write_string(mut out, error.code)
+    out.push_str(",\"kind\":")
+    quotient_engine.json.write_string(mut out, error.kind)
+    out.push_str(",\"message\":")
+    quotient_engine.json.write_string(mut out, error.message)
+    out.push_str(",\"start\":")
+    out.push_u64(error.start)
+    out.push_str(",\"end\":")
+    out.push_u64(error.end)
+    out.push_str("}}")
+    std.bytes.Bytes.into_str(move out) ?? output_limit_fallback()
+}
+
+pub fn fail_req(code: str, msg: str) -> str {
+    failure(quotient_engine.json.request_error(code, msg))
+}
+
+priv fn version_result() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"engine\":")
+    quotient_engine.json.write_string(mut out, quotient_engine.api.version())
+    out.push_str(",\"protocol\":")
+    out.push_u64(quotient_engine.api.protocol_version().to_u64())
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+priv fn version_operation(input: str) -> str {
+    if input.len() != 0u64 {
+        return fail_req("INVALID_REQUEST", "The version operation takes an empty input")
+    }
+    success(version_result())
+}
+
+priv fn req_err(code: str, msg: str) -> quotient_engine.json.RequestError {
+    quotient_engine.json.request_error(code, msg)
+}
+
+priv fn parse_error_kind_name(kind: quotient_engine.parser.ParseErrorKind) -> str {
+    match kind {
+        .Lexical => "Lexical",
+        .UnexpectedToken => "UnexpectedToken",
+        .UnexpectedEnd => "UnexpectedEnd",
+        .NumberLimit => "NumberLimit",
+        .DepthLimit => "DepthLimit",
+        .UnclosedDelimiter => "UnclosedDelimiter",
+        .MismatchedDelimiter => "MismatchedDelimiter",
+        .ExpectedRelation => "ExpectedRelation",
+        .RaggedMatrix => "RaggedMatrix",
+        .EmptyMatrix => "EmptyMatrix",
+        .EmptyRow => "EmptyRow",
+        .MissingEntry => "MissingEntry",
+        .InputLimit => "InputLimit",
+        .TokenLimit => "TokenLimit",
+    }
+}
+
+priv fn parse_failure(error: quotient_engine.parser.ParseError) -> quotient_engine.json.RequestError {
+    quotient_engine.json.RequestError {
+        code: "PARSE_ERROR", kind: parse_error_kind_name(error.kind),
+        message: error.message.clone(), start: error.start, end: error.end,
+    }
+}
+
+priv fn exponent_rules_operation(input: str) -> str {
+    let solved = match (try { quotient_rewrite.exponent_rules.evaluate(input)? }) {
+        .Ok(value) => value,
+        .Err(quotient_rewrite.exponent_rules.ExpError.Parse) => return fail_req("INVALID_REQUEST", "Could not parse the exponent input"),
+        .Err(quotient_rewrite.exponent_rules.ExpError.Statement) => return fail_req("INVALID_REQUEST", "Enter one expression"),
+        .Err(quotient_rewrite.exponent_rules.ExpError.ZeroBase) => return fail_req("UNDEFINED", "Zero to the power zero is undefined"),
+        .Err(quotient_rewrite.exponent_rules.ExpError.BadInput) => return fail_req("INVALID_REQUEST", "Scientific notation needs a decimal number"),
+        .Err(_) => return fail_req("UNSUPPORTED", "Could not apply the exponent rules"),
+    }
+    let steps = try { solved.steps.to_json()? } catch { _ => return fail_req("LIMIT", "The steps exceed the display limits") }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"text\":")
+    quotient_engine.json.write_string(mut out, solved.text)
+    out.push_byte(125u8)
+    success_with_steps(std.bytes.Bytes.into_str(move out) ?? "{}", steps)
+}
+
+/// becomes an error envelope instead of a trap.
+pub fn handle_request(request: [u8]) -> str {
+    if quotient_rewrite.wire_v2.try_handle(request) is .Some(response) { return response }
+    handle_v1(request)
+}
+
+/// Handle one version 1 request exactly as the standalone engine does.
+pub fn handle_v1(request: [u8]) -> str {
+    if request.len() > quotient_engine.api.MAX_REQUEST_BYTES {
+        return fail_req("REQUEST_TOO_LARGE", "Request exceeds the 32768 byte limit")
+    }
+    if !std.bytes.is_valid_utf8(request) {
+        return failure(quotient_engine.json.syntax_error("Request is not valid UTF-8"))
+    }
+    let source = std.text.from_utf8_slice(request) ?? ""
+    let envelope = match quotient_engine.json.parse_envelope(source) {
+        .Ok(env) => env,
+        .Err(error) => return failure(error),
+    }
+    dispatch_v1(envelope.op, envelope.input)
+}
+
+/// Dispatch a parsed v1 operation and enforce the response size limit.
+pub fn dispatch_v1(op: str, input: str) -> str {
+    let response = if op == "version" {
+        version_operation(input)
+    } else if op == "exponent_rules" {
+        exponent_rules_operation(input)
+    } else {
+        fail_req("UNKNOWN_OP", "Unknown operation")
+    }
+    if response.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+        return fail_req("OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
+    }
+    response
+}

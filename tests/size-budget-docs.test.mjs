@@ -14,6 +14,7 @@ const names = {
   "Algebra": "algebra",
   "Calculus": "calculus",
   "Linear algebra": "linalg",
+  "Rewrite": "rewrite",
   "Discrete and stats": "discrete",
   "Graph 2D analysis": "graph2d",
   "Graph 3D meshing": "graph3d",
