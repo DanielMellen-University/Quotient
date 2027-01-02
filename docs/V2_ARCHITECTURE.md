@@ -88,6 +88,7 @@ cdylib built with `--opt z`, with its own exports and its own linear memory.
 | Algebra | `quotient_algebra.wasm` | Simplify, expand, factor, equation and inequality solving, systems, functions | On first algebra operation |
 | Calculus | `quotient_calculus.wasm` | Differentiation, integration, limits, series, ODEs, transforms | On first calculus operation |
 | Linear algebra | `quotient_linalg.wasm` | Matrix and vector operations, decompositions, eigenanalysis | On first matrix or vector operation |
+| Rewrite | `quotient_rewrite.wasm` | Step-by-step solvers for exponent rules, radicals, logarithms, polynomials, and complex numbers | On first rewrite topic operation |
 | Discrete and stats | `quotient_discrete.wasm` | Logic, sets, number theory, probability, statistics, regressions | On first logic, set, or statistics operation |
 | Graph 2D analysis | `quotient_graph2d.wasm` | Sampling, implicit and polar curves, parametric curves, POIs, inequality regions, roots, extrema | On first graph plot |
 | Graph 3D meshing | `quotient_graph3d.wasm` | Surface meshes, marching cubes, parametric grids, 3D inequality volumes | On first 3D view |
@@ -427,6 +428,7 @@ recorded reason.
 | Algebra | 750,000 | 300,000 | Largest current solver set, plus algebra parity work |
 | Calculus | 700,000 | 275,000 | Current calculus engines, plus ODEs, transforms, series |
 | Linear algebra | 450,000 | 190,000 | Matrix algebra plus decompositions and eigenanalysis |
+| Rewrite | 450,000 | 190,000 | Step-by-step solvers moved out of algebra, about 6 to 8 per topic pack |
 | Discrete and stats | 350,000 | 140,000 | Logic, sets, number theory, probability, statistics |
 | Graph 2D analysis | 450,000 | 190,000 | Samplers, contours, regions, POIs |
 | Graph 3D meshing | 350,000 | 140,000 | New meshing code |
@@ -464,6 +466,11 @@ web bundle ceilings did not change.
 On January 1, 2027 the standalone engine ceiling went to 1,265,000 raw /
 495,000 gzip so the standalone engine can include the algebra-only solvers.
 The pack ceilings did not change.
+
+On January 1, 2027 the rewrite topic pack was added at 450,000 raw / 190,000 gzip
+for the remaining step-by-step solvers. Algebra stays at 750,000 raw / 300,000 gzip,
+and the standalone engine stays at 1,265,000 raw / 495,000 gzip and does not carry
+the new solvers.
 
 ### First-paint budget
 
