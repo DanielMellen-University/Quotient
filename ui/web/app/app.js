@@ -352,6 +352,10 @@ async function solve(previous) {
       r = matrixPackAnswer(response, text)
     } catch { /* ordinary solver still serves requests the pack cannot answer */ }
   }
+  // QT-152: the exponent rules solver lives only in the rewrite topic pack.
+  if (!r && packId === 'rewrite' && got.status === 'ready' && got.instance) {
+    r = namedPackAnswer(got.instance, { v: 2, op: 'rewrite.exponent_rules', input: { source: text } }, op.label, null)
+  }
   const namedRequest = namedPackInput(op, packId, text)
   if (!r && namedRequest && got.status === 'ready') {
     if (packAngleSafe) {
@@ -383,7 +387,7 @@ async function solve(previous) {
       } catch { /* preserve the bridge result for unsupported pack responses */ }
     }
   }
-  const replayPack = got.status === 'ready' && ['algebra', 'calculus', 'linalg'].includes(packId)
+  const replayPack = got.status === 'ready' && ['algebra', 'calculus', 'linalg', 'rewrite'].includes(packId)
   state.solved = { text, r, action, angleMode, opId: op.id, replayPack }
   $('solve-output').innerHTML = resultHtml(text, r)
   if (!previous && state.view === 'split' && r.ok && r.plottable) graphThis()
