@@ -436,7 +436,7 @@ still built.
 
 | Standalone binary | Raw ceiling | Gzip ceiling |
 |---|---:|---:|
-| `quotient_engine.wasm` | 1,100,000 | 425,000 |
+| `quotient_engine.wasm` | 1,265,000 | 495,000 |
 
 These ceilings are not measurements. Core, algebra, calculus, linear algebra,
 and graph 2D analysis are built and checked now. Discrete and stats, and
@@ -460,6 +460,10 @@ calculus to 700,000 raw / 275,000 gzip, and the standalone engine to
 1,100,000 raw / 425,000 gzip. Linear algebra moved from planned to built at
 450,000 raw / 190,000 gzip. Core, graph 2D analysis, first paint, and the
 web bundle ceilings did not change.
+
+On January 1, 2027 the standalone engine ceiling went to 1,265,000 raw /
+495,000 gzip so the standalone engine can include the algebra-only solvers.
+The pack ceilings did not change.
 
 ### First-paint budget
 
