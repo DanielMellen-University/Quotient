@@ -1,0 +1,878 @@
+namespace quotient_engine.arithmetic
+
+pub enum ArithError { Parse, Statement, NotNumeric, DivisionByZero, BadInput, Limit }
+
+pub struct ArithResult {
+    pub text: str,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv fn bx(move e: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move e) }
+
+priv fn child(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ArithError } {
+    try { quotient_engine.ast.boxed_child(b)? } catch { _ => fail .Limit }
+}
+
+priv fn num(move value: quotient_engine.rational.Rational) -> quotient_engine.ast.Expr { .Num(value) }
+
+priv fn int(n: i64) -> quotient_engine.rational.Rational { quotient_engine.rational.Rational.from_i64(n) }
+
+priv fn join(parts: Vec<str>) -> str { quotient_engine.shared.join_parts(parts) }
+
+priv fn show(value: quotient_engine.rational.Rational) -> str { quotient_engine.rational.Rational.to_str(value) }
+
+priv fn snap(text: str) -> quotient_engine.steps.Snapshot { quotient_engine.steps.snapshot(text, text) }
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: str, after: str) {
+    let _ = try { log.push(rule, snap(before), snap(after))? } catch { _ => false }
+}
+
+/// Exact value of a numeric literal, a negated number, or a fraction of numbers.
+priv fn value_of(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.rational.Rational> {
+    if expr is .Num(r) { return .Some(r.clone()) }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return .None }
+        let .Some(v) = value_of(c) else { return .None }
+        return .Some(quotient_engine.rational.Rational.neg(v))
+    }
+    if expr is .Div(a, b) {
+        let l = try { child(a)? } catch { _ => return .None }
+        let r = try { child(b)? } catch { _ => return .None }
+        let .Some(x) = value_of(l) else { return .None }
+        let .Some(y) = value_of(r) else { return .None }
+        if quotient_engine.rational.Rational.is_zero(y) { return .None }
+        return .Some(try { quotient_engine.rational.Rational.div(x, y)? } catch { _ => return .None })
+    }
+    .None
+}
+
+priv fn is_number(expr: quotient_engine.ast.Expr) -> bool { value_of(expr) is .Some(_) }
+
+/// Whole number held by a rational, or none when it is not an integer.
+priv fn whole_of(value: quotient_engine.rational.Rational) -> Option<std.bigint.BigInt> {
+    if quotient_engine.rational.Rational.denominator(value) == std.bigint.BigInt.one() {
+        return .Some(quotient_engine.rational.Rational.numerator(value))
+    }
+    .None
+}
+
+priv fn small_int(value: quotient_engine.rational.Rational) -> Option<i64> {
+    let .Some(w) = whole_of(value) else { return .None }
+    if w.bit_len() > 40u64 { return .None }
+    try { .Some(w.to_i64_checked()?) } catch { _ => .None }
+}
+
+/// A mixed number is a whole number added to a proper fraction, as the parser builds "2 1/3".
+priv fn mixed_parts(expr: quotient_engine.ast.Expr) -> Option<Vec<quotient_engine.rational.Rational>> {
+    if expr is .Add(terms) {
+        if terms.len() != 2u64 { return .None }
+        let w = terms[0u64].clone()
+        let f = terms[1u64].clone()
+        if !(w is .Num(_)) || !(f is .Div(_, _)) { return .None }
+        let .Some(whole) = value_of(w) else { return .None }
+        if whole_of(whole.clone()) is .None { return .None }
+        let .Some(frac) = value_of(f) else { return .None }
+        if !is_proper(frac.clone()) { return .None }
+        return .Some([whole, frac])
+    }
+    .None
+}
+
+priv fn is_proper(frac: quotient_engine.rational.Rational) -> bool {
+    let n = quotient_engine.rational.Rational.numerator(frac).abs()
+    n.cmp(quotient_engine.rational.Rational.denominator(frac)) is .Less
+}
+
+priv fn mixed_text(whole: quotient_engine.rational.Rational, frac: quotient_engine.rational.Rational) -> str {
+    if quotient_engine.rational.Rational.is_zero(whole) { return show(frac) }
+    if quotient_engine.rational.Rational.is_zero(frac) { return show(whole) }
+    let f = quotient_engine.rational.Rational.abs(frac)
+    if quotient_engine.rational.Rational.is_negative(whole) || quotient_engine.rational.Rational.is_negative(frac) {
+        return join(["-", quotient_engine.rational.Rational.abs(whole).to_str(), " ", show(f)])
+    }
+    join([show(whole), " ", show(f)])
+}
+
+/// Text for a result: improper fractions stay as fractions unless asked otherwise.
+priv fn text_of(expr: quotient_engine.ast.Expr) -> str fails { ArithError } {
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => fail .Limit }
+}
+
+priv fn result_text(value: quotient_engine.rational.Rational) -> str { show(value) }
+
+priv struct Shown {
+    text: str,
+    grouped: bool,
+}
+
+priv fn plain(text: str) -> Shown { Shown { text: text.clone(), grouped: false } }
+
+priv fn group(s: Shown) -> str {
+    if s.grouped { join(["(", s.text.clone(), ")"]) } else { s.text.clone() }
+}
+
+priv fn is_negative_number(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Neg(_) { return true }
+    if value_of(expr.clone()) is .Some(v) { return quotient_engine.rational.Rational.is_negative(v) }
+    false
+}
+
+/// Render an arithmetic expression, writing mixed numbers as "2 1/3".
+priv fn render(expr: quotient_engine.ast.Expr) -> Shown fails { ArithError } {
+    if mixed_parts(expr.clone()) is .Some(parts) {
+        return Shown { text: mixed_text(parts[0u64].clone(), parts[1u64].clone()), grouped: false }
+    }
+    if expr is .Num(r) { return plain(show(r)) }
+    if expr is .Neg(inner) {
+        let c = render(child(inner)?)?
+        return Shown { text: join(["-", group(c)]), grouped: false }
+    }
+    if expr is .Div(a, b) {
+        let lc = child(a)?
+        let rc = child(b)?
+        let l = render(lc.clone())?
+        let r = render(rc.clone())?
+        let lt = if l.grouped || lc is .Div(_, _) || lc is .Neg(_) { join(["(", l.text.clone(), ")"]) } else { l.text.clone() }
+        let rt = if r.grouped || rc is .Div(_, _) || rc is .Neg(_) || rc is .Mul(_) { join(["(", r.text.clone(), ")"]) } else { r.text.clone() }
+        return Shown { text: join([lt, "/", rt]), grouped: false }
+    }
+    if expr is .Pow(a, b) {
+        let l = render(child(a)?)?
+        let r = render(child(b)?)?
+        let base = if l.grouped || is_negative_number(child(a)?) || child(a)? is .Div(_, _) { join(["(", l.text.clone(), ")"]) } else { l.text.clone() }
+        return Shown { text: join([base, "^", group(r)]), grouped: false }
+    }
+    if expr is .Mul(items) {
+        let out = std.bytes.Bytes.new()
+        let i = 0u64
+        for item in items {
+            let s = render(item.clone())?
+            if i > 0u64 {
+                let implicit = item is .Div(_, _) && is_number(item.clone()) && is_number(items[i - 1u64].clone()) && !(items[i - 1u64] is .Div(_, _))
+                out.push_str(if implicit { " " } else { " * " })
+            }
+            let wrap = s.grouped || (is_negative_number(item.clone()) && i > 0u64)
+            out.push_str(if wrap { join(["(", s.text.clone(), ")"]) } else { s.text.clone() })
+            i += 1u64
+        }
+        return Shown { text: std.bytes.Bytes.into_str(move out) ?? "", grouped: true }
+    }
+    if expr is .Add(items) {
+        let out = std.bytes.Bytes.new()
+        let i = 0u64
+        for item in items {
+            let s = render(item.clone())?
+            if item is .Neg(inner) {
+                if i > 0u64 { out.push_str(" - ") } else { out.push_str("-") }
+                let c = render(child(inner)?)?
+                out.push_str(group(c))
+            } else {
+                if i > 0u64 { out.push_str(if is_negative_number(item.clone()) { " - " } else { " + " }) }
+                if i > 0u64 && is_negative_number(item.clone()) {
+                    let .Some(v) = value_of(item.clone()) else { fail .Limit }
+                    out.push_str(show(quotient_engine.rational.Rational.abs(v)))
+                } else {
+                    out.push_str(s.text)
+                }
+            }
+            i += 1u64
+        }
+        return Shown { text: std.bytes.Bytes.into_str(move out) ?? "", grouped: true }
+    }
+    if expr is .Call(name, args) {
+        let out = std.bytes.Bytes.new()
+        out.push_str(name)
+        out.push_str("(")
+        let i = 0u64
+        for a in args {
+            if i > 0u64 { out.push_str(", ") }
+            out.push_str(render(a.clone())?.text)
+            i += 1u64
+        }
+        out.push_str(")")
+        return plain(std.bytes.Bytes.into_str(move out) ?? "")
+    }
+    plain(text_of(expr)?)
+}
+
+pub fn show_expr(expr: quotient_engine.ast.Expr) -> str fails { ArithError } { render(expr)?.text }
+
+priv struct Reduced {
+    expr: quotient_engine.ast.Expr,
+    changed: bool,
+}
+
+priv fn unchanged(move expr: quotient_engine.ast.Expr) -> Reduced { Reduced { expr: move expr, changed: false } }
+
+priv fn need(value: Result<quotient_engine.rational.Rational, quotient_engine.rational.RationalError>) -> quotient_engine.rational.Rational fails { ArithError } {
+    match value {
+        .Ok(v) => v.clone(),
+        .Err(quotient_engine.rational.RationalError.DivisionByZero) => fail .DivisionByZero,
+        .Err(_) => fail .Limit,
+    }
+}
+
+priv fn lcm_big(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt { quotient_engine.rational.bigint_lcm(a, b) }
+
+priv fn big_div(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    if b.is_zero() { return std.bigint.BigInt.zero() }
+    a.div(b) ?? std.bigint.BigInt.zero()
+}
+
+priv fn int_num(n: std.bigint.BigInt) -> quotient_engine.ast.Expr {
+    num(try { quotient_engine.rational.Rational.new(n, std.bigint.BigInt.one())? } catch { _ => quotient_engine.rational.Rational.zero() })
+}
+
+priv fn frac_expr(n: std.bigint.BigInt, d: std.bigint.BigInt) -> quotient_engine.ast.Expr {
+    if d == std.bigint.BigInt.one() { return int_num(n) }
+    if n.is_neg() { return .Neg(bx(.Div(bx(int_num(n.neg())), bx(int_num(d))))) }
+    .Div(bx(int_num(n)), bx(int_num(d)))
+}
+
+/// Split a written number into its signed numerator and positive denominator.
+priv fn split_number(expr: quotient_engine.ast.Expr) -> Option<Vec<std.bigint.BigInt>> {
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return .None }
+        let .Some(p) = split_number(c) else { return .None }
+        return .Some([p[0u64].neg(), p[1u64].clone()])
+    }
+    let .Some(v) = value_of(expr.clone()) else { return .None }
+    if expr is .Div(a, b) {
+        let l = try { child(a)? } catch { _ => return .None }
+        let r = try { child(b)? } catch { _ => return .None }
+        if l is .Num(_) && r is .Num(_) {
+            let .Some(x) = value_of(l) else { return .None }
+            let .Some(y) = value_of(r) else { return .None }
+            let n = quotient_engine.rational.Rational.numerator(x)
+            let d = quotient_engine.rational.Rational.numerator(y)
+            if d.is_neg() { return .Some([n.neg(), d.neg()]) }
+            return .Some([n, d])
+        }
+    }
+    .Some([quotient_engine.rational.Rational.numerator(v), quotient_engine.rational.Rational.denominator(v)])
+}
+
+priv fn plain_int(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Num(r) { return whole_of(r) is .Some(_) }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return false }
+        return c is .Num(_) && plain_int(c)
+    }
+    false
+}
+
+/// A written fraction or integer, possibly negated, is already a value.
+priv fn written_value(expr: quotient_engine.ast.Expr) -> bool {
+    if plain_int(expr.clone()) { return true }
+    if expr is .Div(a, b) {
+        let l = try { child(a)? } catch { _ => return false }
+        let r = try { child(b)? } catch { _ => return false }
+        return plain_int(l) && plain_int(r)
+    }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return false }
+        return c is .Div(_, _) && written_value(c)
+    }
+    false
+}
+
+priv fn is_fraction(expr: quotient_engine.ast.Expr) -> bool {
+    if split_number(expr.clone()) is .Some(parts) { return parts[1u64] != std.bigint.BigInt.one() }
+    false
+}
+
+priv fn exact(n: std.bigint.BigInt, d: std.bigint.BigInt) -> quotient_engine.rational.Rational fails { ArithError } {
+    try { quotient_engine.rational.Rational.new(n, d)? } catch { quotient_engine.rational.RationalError.DivisionByZero => fail .DivisionByZero, _ => fail .Limit }
+}
+
+/// Rewrite a mixed number as one improper fraction.
+priv fn mixed_to_improper(expr: quotient_engine.ast.Expr) -> Option<quotient_engine.ast.Expr> {
+    let .Some(parts) = mixed_parts(expr) else { return .None }
+    let whole = parts[0u64].clone()
+    let frac = parts[1u64].clone()
+    let d = quotient_engine.rational.Rational.denominator(frac)
+    let n = quotient_engine.rational.Rational.numerator(whole).mul(d.clone()).add(quotient_engine.rational.Rational.numerator(frac))
+    .Some(frac_expr(n, d))
+}
+
+priv fn reduce_mixed(expr: quotient_engine.ast.Expr, mut log: quotient_engine.steps.StepLog) -> Reduced fails { ArithError } {
+    if expr is .Add(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        let changed = false
+        for item in items {
+            let r = reduce_mixed(item.clone(), mut log)?
+            if r.changed { changed = true }
+            out.push(r.expr)
+        }
+        let joined: quotient_engine.ast.Expr = if out.len() == 1u64 { out[0u64].clone() } else { .Add(out) }
+        if mixed_to_improper(joined.clone()) is .Some(improper) {
+            let before = render(joined)?.text
+            record(mut log, .Simplify, before, render(improper.clone())?.text)
+            return Reduced { expr: improper, changed: true }
+        }
+        return Reduced { expr: joined, changed: changed }
+    }
+    if expr is .Mul(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        let changed = false
+        for item in items {
+            let r = reduce_mixed(item.clone(), mut log)?
+            if r.changed { changed = true }
+            out.push(r.expr)
+        }
+        return Reduced { expr: .Mul(out), changed: changed }
+    }
+    if expr is .Div(a, b) {
+        let l = reduce_mixed(child(a)?, mut log)?
+        let r = reduce_mixed(child(b)?, mut log)?
+        return Reduced { expr: .Div(bx(l.expr), bx(r.expr)), changed: l.changed || r.changed }
+    }
+    if expr is .Pow(a, b) {
+        let l = reduce_mixed(child(a)?, mut log)?
+        let r = reduce_mixed(child(b)?, mut log)?
+        return Reduced { expr: .Pow(bx(l.expr), bx(r.expr)), changed: l.changed || r.changed }
+    }
+    if expr is .Neg(inner) {
+        let c = reduce_mixed(child(inner)?, mut log)?
+        return Reduced { expr: .Neg(bx(c.expr)), changed: c.changed }
+    }
+    unchanged(expr.clone())
+}
+
+priv fn all_numbers(items: Vec<quotient_engine.ast.Expr>) -> bool {
+    for item in items { if !is_number(item.clone()) { return false } }
+    items.len() > 0u64
+}
+
+/// Precedence of the operation a node performs: higher runs first.
+priv fn op_rank(expr: quotient_engine.ast.Expr) -> u8 {
+    if expr is .Pow(_, _) { return 3u8 }
+    if expr is .Neg(_) { return 3u8 }
+    if expr is .Mul(_) { return 2u8 }
+    if expr is .Div(_, _) { return 2u8 }
+    1u8
+}
+
+priv fn reducible(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return false }
+        return is_number(c) && !written_value(expr.clone())
+    }
+    if expr is .Pow(a, b) {
+        let l = try { child(a)? } catch { _ => return false }
+        let r = try { child(b)? } catch { _ => return false }
+        return is_number(l) && is_number(r)
+    }
+    if expr is .Div(a, b) {
+        let l = try { child(a)? } catch { _ => return false }
+        let r = try { child(b)? } catch { _ => return false }
+        return is_number(l) && is_number(r) && !written_value(expr.clone())
+    }
+    if expr is .Mul(items) { return items.len() >= 2u64 && all_numbers(items) }
+    if expr is .Add(items) { return items.len() >= 2u64 && all_numbers(items) }
+    false
+}
+
+priv struct Pick {
+    depth: u64,
+    rank: u8,
+    found: bool,
+}
+
+priv fn better(a: Pick, b: Pick) -> bool {
+    if !a.found { return false }
+    if !b.found { return true }
+    if a.depth != b.depth { return a.depth > b.depth }
+    a.rank > b.rank
+}
+
+/// Best candidate in this subtree: deepest first, then exponents, then multiplication and division.
+priv fn best_pick(expr: quotient_engine.ast.Expr, depth: u64) -> Pick fails { ArithError } {
+    let best = Pick { depth: 0u64, rank: 0u8, found: false }
+    if reducible(expr.clone()) { best = Pick { depth: depth, rank: op_rank(expr.clone()), found: true } }
+    let kids: Vec<quotient_engine.ast.Expr> = []
+    if expr is .Add(items) { for item in items { kids.push(item.clone()) } }
+    if expr is .Mul(items) { for item in items { kids.push(item.clone()) } }
+    if expr is .Div(a, b) { kids.push(child(a)?); kids.push(child(b)?) }
+    if expr is .Pow(a, b) { kids.push(child(a)?); kids.push(child(b)?) }
+    if expr is .Neg(inner) { kids.push(child(inner)?) }
+    for kid in kids {
+        let p = best_pick(kid, depth + 1u64)?
+        if better(p, best) { best = p }
+    }
+    best
+}
+
+priv struct Outcome {
+    expr: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+}
+
+
+/// Evaluate one addition or subtraction of numbers, using a common denominator for fractions.
+priv fn reduce_add(items: Vec<quotient_engine.ast.Expr>) -> Outcome fails { ArithError } {
+    let parts: Vec<Vec<std.bigint.BigInt>> = []
+    let fractions = false
+    for item in items {
+        let .Some(p) = split_number(item.clone()) else { fail .NotNumeric }
+        if p[1u64] != std.bigint.BigInt.one() { fractions = true }
+        parts.push(p)
+    }
+    if fractions {
+        let lcd = std.bigint.BigInt.one()
+        for p in parts { lcd = lcm_big(lcd, p[1u64].clone()) }
+        let same = true
+        for p in parts { if p[1u64] != lcd { same = false } }
+        if !same {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for p in parts {
+                let scale = big_div(lcd.clone(), p[1u64].clone())
+                out.push(frac_expr(p[0u64].mul(scale), lcd.clone()))
+            }
+            return Outcome { expr: .Add(out), rule: .Simplify }
+        }
+        let total = std.bigint.BigInt.zero()
+        for p in parts { total = total.add(p[0u64].clone()) }
+        return Outcome { expr: frac_expr(total, lcd), rule: .Evaluate }
+    }
+    let total = quotient_engine.rational.Rational.zero()
+    for item in items {
+        let .Some(v) = value_of(item.clone()) else { fail .NotNumeric }
+        total = need(try { .Ok(quotient_engine.rational.Rational.add(total, v)?) } catch { e => .Err(e) })?
+    }
+    Outcome { expr: num(total), rule: .Evaluate }
+}
+
+priv fn reduce_mul(items: Vec<quotient_engine.ast.Expr>) -> Outcome fails { ArithError } {
+    let n = std.bigint.BigInt.one()
+    let d = std.bigint.BigInt.one()
+    let fractions = false
+    for item in items {
+        let .Some(p) = split_number(item.clone()) else { fail .NotNumeric }
+        if p[1u64] != std.bigint.BigInt.one() { fractions = true }
+        n = n.mul(p[0u64].clone())
+        d = d.mul(p[1u64].clone())
+    }
+    if fractions { return Outcome { expr: frac_expr(n, d), rule: .Evaluate } }
+    Outcome { expr: num(exact(n, d)?), rule: .Evaluate }
+}
+
+priv fn reduce_div(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> Outcome fails { ArithError } {
+    let .Some(x) = split_number(a.clone()) else { fail .NotNumeric }
+    let .Some(y) = split_number(b.clone()) else { fail .NotNumeric }
+    if y[0u64].is_zero() { fail .DivisionByZero }
+    let n = x[0u64].mul(y[1u64].clone())
+    let d = x[1u64].mul(y[0u64].clone())
+    if d.is_neg() { n = n.neg(); d = d.neg() }
+    if is_fraction(a) || is_fraction(b) || d != std.bigint.BigInt.one() {
+        return Outcome { expr: frac_expr(n, d), rule: .Evaluate }
+    }
+    Outcome { expr: num(exact(n, d)?), rule: .Evaluate }
+}
+
+priv fn reduce_pow(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> Outcome fails { ArithError } {
+    let .Some(base) = value_of(a) else { fail .NotNumeric }
+    let .Some(exp) = value_of(b) else { fail .NotNumeric }
+    let .Some(e) = small_int(exp) else { fail .BadInput }
+    let v = need(try { .Ok(quotient_engine.rational.Rational.pow_i64(base, e)?) } catch { e => .Err(e) })?
+    Outcome { expr: num(v), rule: .Evaluate }
+}
+
+priv fn reduce_neg(inner: quotient_engine.ast.Expr) -> Outcome fails { ArithError } {
+    let .Some(v) = value_of(inner) else { fail .NotNumeric }
+    Outcome { expr: num(quotient_engine.rational.Rational.neg(v)), rule: .Evaluate }
+}
+
+priv fn reduce_node(expr: quotient_engine.ast.Expr) -> Outcome fails { ArithError } {
+    if expr is .Neg(inner) { return reduce_neg(child(inner)?)? }
+    if expr is .Pow(a, b) { return reduce_pow(child(a)?, child(b)?)? }
+    if expr is .Div(a, b) { return reduce_div(child(a)?, child(b)?)? }
+    if expr is .Mul(items) { return reduce_mul(items)? }
+    if expr is .Add(items) { return reduce_add(items)? }
+    fail .NotNumeric
+}
+
+priv struct Step {
+    expr: quotient_engine.ast.Expr,
+    done: bool,
+    rule: quotient_engine.steps.Rule,
+}
+
+/// Replace the first node matching the chosen depth and rank, left to right.
+priv fn apply_pick(expr: quotient_engine.ast.Expr, depth: u64, target: Pick, mut log: quotient_engine.steps.StepLog, before_root: str) -> Step fails { ArithError } {
+    if depth == target.depth && reducible(expr.clone()) && op_rank(expr.clone()) == target.rank {
+        let outcome = reduce_node(expr.clone())?
+        return Step { expr: outcome.expr, done: true, rule: outcome.rule }
+    }
+    if expr is .Add(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        let done = false
+        let rule: quotient_engine.steps.Rule = .Evaluate
+        for item in items {
+            if done { out.push(item.clone()) } else {
+                let s = apply_pick(item.clone(), depth + 1u64, target, mut log, before_root.clone())?
+                if s.done { done = true; rule = s.rule }
+                out.push(s.expr)
+            }
+        }
+        return Step { expr: .Add(out), done: done, rule: rule }
+    }
+    if expr is .Mul(items) {
+        let out: Vec<quotient_engine.ast.Expr> = []
+        let done = false
+        let rule: quotient_engine.steps.Rule = .Evaluate
+        for item in items {
+            if done { out.push(item.clone()) } else {
+                let s = apply_pick(item.clone(), depth + 1u64, target, mut log, before_root.clone())?
+                if s.done { done = true; rule = s.rule }
+                out.push(s.expr)
+            }
+        }
+        return Step { expr: .Mul(out), done: done, rule: rule }
+    }
+    if expr is .Div(a, b) {
+        let l = apply_pick(child(a)?, depth + 1u64, target, mut log, before_root.clone())?
+        if l.done {
+            return Step { expr: .Div(bx(l.expr), b.clone()), done: true, rule: l.rule }
+        }
+        let r = apply_pick(child(b)?, depth + 1u64, target, mut log, before_root.clone())?
+        return Step { expr: .Div(bx(l.expr), bx(r.expr)), done: r.done, rule: r.rule }
+    }
+    if expr is .Pow(a, b) {
+        let l = apply_pick(child(a)?, depth + 1u64, target, mut log, before_root.clone())?
+        if l.done {
+            return Step { expr: .Pow(bx(l.expr), b.clone()), done: true, rule: l.rule }
+        }
+        let r = apply_pick(child(b)?, depth + 1u64, target, mut log, before_root.clone())?
+        return Step { expr: .Pow(bx(l.expr), bx(r.expr)), done: r.done, rule: r.rule }
+    }
+    if expr is .Neg(inner) {
+        let c = apply_pick(child(inner)?, depth + 1u64, target, mut log, before_root.clone())?
+        return Step { expr: .Neg(bx(c.expr)), done: c.done, rule: c.rule }
+    }
+    Step { expr: expr.clone(), done: false, rule: .Evaluate }
+}
+
+/// Reduce a written fraction to lowest terms, or move a negative sign to the front.
+priv fn reduce_written(expr: quotient_engine.ast.Expr, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { ArithError } {
+    if expr is .Div(_, _) {
+        let .Some(p) = split_number(expr.clone()) else { return expr.clone() }
+        let .Some(v) = value_of(expr.clone()) else { return expr.clone() }
+        let n = quotient_engine.rational.Rational.numerator(v)
+        let d = quotient_engine.rational.Rational.denominator(v)
+        if p[0u64] != n || p[1u64] != d {
+            let after = num(v.clone())
+            if d != std.bigint.BigInt.one() { after = frac_expr(n, d) }
+            record(mut log, .ReduceFraction, render(expr.clone())?.text, render(after.clone())?.text)
+            return after
+        }
+    }
+    if expr is .Neg(inner) {
+        let c = child(inner)?
+        if c is .Div(_, _) {
+            let before = render(expr.clone())?.text
+            let quiet = quotient_engine.steps.StepLog.new()
+            let reduced = reduce_written(c, mut quiet)?
+            let after_expr: quotient_engine.ast.Expr = .Neg(bx(reduced))
+            let after = render(after_expr.clone())?.text
+            if before != after { record(mut log, .ReduceFraction, before, after) }
+            return after_expr
+        }
+    }
+    expr.clone()
+}
+
+priv fn evaluate_numeric(start: quotient_engine.ast.Expr, mut log: quotient_engine.steps.StepLog) -> quotient_engine.ast.Expr fails { ArithError } {
+    let current = reduce_mixed(start, mut log)?.expr
+    let guard = 0u64
+    while best_pick(current.clone(), 0u64)?.found {
+        let pick = best_pick(current.clone(), 0u64)?
+        if !pick.found { fail .NotNumeric }
+        let before = render(current.clone())?.text
+        let s = apply_pick(current.clone(), 0u64, pick, mut log, before.clone())?
+        if !s.done { fail .NotNumeric }
+        let after = render(s.expr.clone())?.text
+        if before != after { record(mut log, s.rule, before, after) }
+        current = s.expr
+        guard += 1u64
+        if guard > 512u64 { fail .Limit }
+    }
+    reduce_written(current, mut log)?
+}
+
+priv fn parse_one(source: str) -> quotient_engine.ast.Expr fails { ArithError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => fail .Parse,
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    parsed.statements[0u64].expression.clone()
+}
+
+pub fn evaluate(source: str) -> ArithResult fails { ArithError } {
+    let expr = parse_one(source)?
+    let steps = quotient_engine.steps.StepLog.new()
+    if expr is .Call(name, args) {
+        let text = named(name, args, mut steps)?
+        return ArithResult { text: text, steps: steps }
+    }
+    let value = evaluate_numeric(expr, mut steps)?
+    let .Some(v) = value_of(value.clone()) else { fail .NotNumeric }
+    ArithResult { text: result_text(v), steps: steps }
+}
+
+priv fn big_rem(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    if b.is_zero() { return std.bigint.BigInt.zero() }
+    a.rem(b) ?? std.bigint.BigInt.zero()
+}
+
+priv fn digits_of(n: std.bigint.BigInt) -> str { n.abs().to_str() }
+
+/// Decimal expansion of an exact value, with a repeating block in parentheses.
+priv fn decimal_text(value: quotient_engine.rational.Rational) -> str {
+    let n = quotient_engine.rational.Rational.numerator(value)
+    let d = quotient_engine.rational.Rational.denominator(value)
+    let sign = if n.is_neg() { "-" } else { "" }
+    let mag = n.abs()
+    let whole = big_div(mag.clone(), d.clone())
+    let rem = big_rem(mag, d.clone())
+    if rem.is_zero() { return join([sign, whole.to_str()]) }
+    let ten = std.bigint.BigInt.from_i64(10)
+    let digits: Vec<str> = []
+    let seen: Vec<std.bigint.BigInt> = []
+    let repeat_at: Option<u64> = .None
+    while !rem.is_zero() {
+        let found = false
+        for i in 0u64..seen.len() {
+            if seen[i] == rem { repeat_at = .Some(i); found = true }
+        }
+        if found { break }
+        seen.push(rem.clone())
+        let scaled = rem.mul(ten.clone())
+        digits.push(big_div(scaled.clone(), d.clone()).to_str())
+        rem = big_rem(scaled, d.clone())
+        if digits.len() > 200u64 { break }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(sign)
+    out.push_str(whole.to_str())
+    out.push_str(".")
+    let stop = if repeat_at is .Some(k) { k } else { digits.len() }
+    for i in 0u64..stop { out.push_str(digits[i]) }
+    if repeat_at is .Some(_) {
+        out.push_str("(")
+        for i in stop..digits.len() { out.push_str(digits[i]) }
+        out.push_str(")")
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+
+priv fn pow10(places: i64) -> std.bigint.BigInt {
+    let v = std.bigint.BigInt.one()
+    let ten = std.bigint.BigInt.from_i64(10)
+    let i = 0i64
+    while i < places { v = v.mul(ten.clone()); i += 1 }
+    v
+}
+
+/// Round half away from zero to the given number of decimal places.
+priv fn round_places(value: quotient_engine.rational.Rational, places: i64) -> str fails { ArithError } {
+    if places < 0 || places > 30 { fail .BadInput }
+    let scale = pow10(places)
+    let n = quotient_engine.rational.Rational.numerator(value).mul(scale.clone())
+    let d = quotient_engine.rational.Rational.denominator(value)
+    let neg = n.is_neg()
+    let mag = n.abs()
+    let q = big_div(mag.clone(), d.clone())
+    let r = big_rem(mag, d.clone())
+    let twice = r.mul(std.bigint.BigInt.from_i64(2))
+    let rounded = if twice.cmp(d) is .Less { q } else { q.add(std.bigint.BigInt.one()) }
+    if places == 0 {
+        return join([if neg && !rounded.is_zero() { "-" } else { "" }, rounded.to_str()])
+    }
+    let whole = big_div(rounded.clone(), scale.clone())
+    let frac = big_rem(rounded, scale)
+    let frac_text = frac.to_str()
+    let padded = std.bytes.Bytes.new()
+    let pad = places.to_u64() - frac_text.len()
+    let k = 0u64
+    while k < pad { padded.push_str("0"); k += 1u64 }
+    padded.push_str(frac_text)
+    join([if neg && !(whole.is_zero() && frac.is_zero()) { "-" } else { "" }, whole.to_str(), ".", std.bytes.Bytes.into_str(move padded) ?? ""])
+}
+
+priv fn mixed_from_value(value: quotient_engine.rational.Rational) -> str {
+    let n = quotient_engine.rational.Rational.numerator(value)
+    let d = quotient_engine.rational.Rational.denominator(value)
+    if d == std.bigint.BigInt.one() { return show(value) }
+    let neg = n.is_neg()
+    let mag = n.abs()
+    let whole = big_div(mag.clone(), d.clone())
+    let rem = big_rem(mag, d.clone())
+    if whole.is_zero() { return show(value) }
+    if rem.is_zero() { return join([if neg { "-" } else { "" }, whole.to_str()]) }
+    join([if neg { "-" } else { "" }, whole.to_str(), " ", rem.to_str(), "/", d.to_str()])
+}
+
+priv fn improper_from_value(value: quotient_engine.rational.Rational) -> str { show(value) }
+
+priv fn arg_value(expr: quotient_engine.ast.Expr, mut log: quotient_engine.steps.StepLog) -> quotient_engine.rational.Rational fails { ArithError } {
+    let reduced = evaluate_numeric(expr, mut log)?
+    let .Some(v) = value_of(reduced) else { fail .NotNumeric }
+    v
+}
+
+priv fn ratio_text(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> str fails { ArithError } {
+    if quotient_engine.rational.Rational.is_zero(b) { fail .DivisionByZero }
+    let q = need(try { .Ok(quotient_engine.rational.Rational.div(a, b)?) } catch { e => .Err(e) })?
+    show(q)
+}
+
+priv fn percent_text(part: quotient_engine.rational.Rational, whole: quotient_engine.rational.Rational) -> str fails { ArithError } {
+    if quotient_engine.rational.Rational.is_zero(whole) { fail .DivisionByZero }
+    let scaled = need(try { .Ok(quotient_engine.rational.Rational.mul(part, int(100))?) } catch { e => .Err(e) })?
+    let q = need(try { .Ok(quotient_engine.rational.Rational.div(scaled, whole)?) } catch { e => .Err(e) })?
+    join([show(q), "%"])
+}
+
+priv fn mul2(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ArithError } {
+    need(try { .Ok(quotient_engine.rational.Rational.mul(a, b)?) } catch { e => .Err(e) })?
+}
+
+priv fn div2(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ArithError } {
+    if quotient_engine.rational.Rational.is_zero(b) { fail .DivisionByZero }
+    need(try { .Ok(quotient_engine.rational.Rational.div(a, b)?) } catch { e => .Err(e) })?
+}
+
+priv fn add2(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ArithError } {
+    need(try { .Ok(quotient_engine.rational.Rational.add(a, b)?) } catch { e => .Err(e) })?
+}
+
+priv fn sub2(a: quotient_engine.rational.Rational, b: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ArithError } {
+    need(try { .Ok(quotient_engine.rational.Rational.sub(a, b)?) } catch { e => .Err(e) })?
+}
+
+priv fn values_of(args: Vec<quotient_engine.ast.Expr>, mut log: quotient_engine.steps.StepLog) -> Vec<quotient_engine.rational.Rational> fails { ArithError } {
+    let out: Vec<quotient_engine.rational.Rational> = []
+    for a in args { out.push(arg_value(a, mut log)?) }
+    out
+}
+
+priv fn compound_factor(rate: quotient_engine.rational.Rational, n: quotient_engine.rational.Rational) -> quotient_engine.rational.Rational fails { ArithError } {
+    let per = div2(div2(rate, int(100))?, n)?
+    add2(int(1), per)?
+}
+
+priv fn periods(n: quotient_engine.rational.Rational, time: quotient_engine.rational.Rational) -> i64 fails { ArithError } {
+    let p = mul2(n, time)?
+    let .Some(k) = small_int(p) else { fail .BadInput }
+    if k < 0 || k > 400 { fail .BadInput }
+    k
+}
+
+priv fn named(name: str, args: Vec<quotient_engine.ast.Expr>, mut log: quotient_engine.steps.StepLog) -> str fails { ArithError } {
+    let vals = values_of(args, mut log)?
+    let count = vals.len()
+    if (name == "to_decimal" || name == "decimal") && count == 1u64 {
+        let text = decimal_text(vals[0u64].clone())
+        record(mut log, .Evaluate, show(vals[0u64].clone()), text.clone())
+        return text
+    }
+    if (name == "to_fraction" || name == "fraction") && count == 1u64 {
+        let text = show(vals[0u64].clone())
+        record(mut log, .Simplify, decimal_text(vals[0u64].clone()), text.clone())
+        return text
+    }
+    if (name == "to_mixed" || name == "mixed") && count == 1u64 {
+        let text = mixed_from_value(vals[0u64].clone())
+        record(mut log, .Simplify, show(vals[0u64].clone()), text.clone())
+        return text
+    }
+    if (name == "to_improper" || name == "improper") && count == 1u64 {
+        let text = improper_from_value(vals[0u64].clone())
+        record(mut log, .Simplify, mixed_from_value(vals[0u64].clone()), text.clone())
+        return text
+    }
+    if name == "round" && count == 2u64 {
+        let .Some(places) = small_int(vals[1u64].clone()) else { fail .BadInput }
+        let text = round_places(vals[0u64].clone(), places)?
+        record(mut log, .Evaluate, decimal_text(vals[0u64].clone()), text.clone())
+        return text
+    }
+    if name == "ratio" && count == 2u64 {
+        let a = vals[0u64].clone()
+        let b = vals[1u64].clone()
+        if quotient_engine.rational.Rational.is_zero(b) { fail .DivisionByZero }
+        let g = quotient_engine.rational.bigint_gcd(quotient_engine.rational.Rational.numerator(a), quotient_engine.rational.Rational.numerator(b))
+        let text = if whole_of(a.clone()) is .Some(_) && whole_of(b.clone()) is .Some(_) && !g.is_zero() {
+            join([big_div(quotient_engine.rational.Rational.numerator(a), g.clone()).to_str(), ":", big_div(quotient_engine.rational.Rational.numerator(b), g).to_str()])
+        } else {
+            join([show(a.clone()), ":", show(b.clone())])
+        }
+        record(mut log, .ReduceFraction, join([show(a), ":", show(b)]), text.clone())
+        return text
+    }
+    if name == "compare_ratio" && count == 4u64 {
+        let left = div2(vals[0u64].clone(), vals[1u64].clone())?
+        let right = div2(vals[2u64].clone(), vals[3u64].clone())?
+        let order = left.cmp(right)
+        let text = if order is .Less { "less" } else if order is .Greater { "greater" } else { "equal" }
+        record(mut log, .Evaluate, join([show(left), " and ", show(right)]), text.clone())
+        return text
+    }
+    if name == "proportion" && count == 3u64 {
+        let a = vals[0u64].clone()
+        let b = vals[1u64].clone()
+        let c = vals[2u64].clone()
+        let x = div2(mul2(b.clone(), c.clone())?, a.clone())?
+        record(mut log, .Evaluate, join([show(a), "/", show(b.clone()), " = ", show(c), "/x"]), join(["x = ", show(x.clone())]))
+        return show(x)
+    }
+    if (name == "percent_of" || name == "percent") && count == 2u64 {
+        let v = div2(mul2(vals[0u64].clone(), vals[1u64].clone())?, int(100))?
+        record(mut log, .Evaluate, join([show(vals[0u64].clone()), "% of ", show(vals[1u64].clone())]), show(v.clone()))
+        return show(v)
+    }
+    if name == "percent_change" && count == 2u64 {
+        let old = vals[0u64].clone()
+        let new = vals[1u64].clone()
+        let change = div2(mul2(sub2(new.clone(), old.clone())?, int(100))?, old.clone())?
+        record(mut log, .Evaluate, join(["(", show(new), " - ", show(old.clone()), ") / ", show(old), " * 100"]), join([show(change.clone()), "%"]))
+        return join([show(change), "%"])
+    }
+    if name == "percent_whole" && count == 2u64 {
+        let whole = div2(mul2(vals[0u64].clone(), int(100))?, vals[1u64].clone())?
+        record(mut log, .Evaluate, join([show(vals[0u64].clone()), " is ", show(vals[1u64].clone()), "% of the whole"]), show(whole.clone()))
+        return show(whole)
+    }
+    if name == "percent_part" && count == 2u64 {
+        let part = div2(mul2(vals[0u64].clone(), vals[1u64].clone())?, int(100))?
+        record(mut log, .Evaluate, join([show(vals[0u64].clone()), "% of ", show(vals[1u64].clone())]), show(part.clone()))
+        return show(part)
+    }
+    if (name == "simple_interest" || name == "interest") && count == 3u64 {
+        let i = div2(mul2(mul2(vals[0u64].clone(), vals[1u64].clone())?, vals[2u64].clone())?, int(100))?
+        record(mut log, .Evaluate, join(["I = ", show(vals[0u64].clone()), " * ", show(vals[1u64].clone()), " * ", show(vals[2u64].clone()), " / 100"]), show(i.clone()))
+        return show(i)
+    }
+    if (name == "compound_interest" || name == "future_value") && count == 4u64 {
+        let factor = compound_factor(vals[1u64].clone(), vals[2u64].clone())?
+        let k = periods(vals[2u64].clone(), vals[3u64].clone())?
+        let grown = need(try { .Ok(quotient_engine.rational.Rational.pow_i64(factor.clone(), k)?) } catch { e => .Err(e) })?
+        let amount = mul2(vals[0u64].clone(), grown)?
+        let interest = sub2(amount.clone(), vals[0u64].clone())?
+        let text = if name == "future_value" { show(amount.clone()) } else { show(interest) }
+        record(mut log, .Evaluate, join([show(vals[0u64].clone()), " * (1 + ", show(vals[1u64].clone()), " / (100 * ", show(vals[2u64].clone()), "))^", std.text.show(k)]), show(amount))
+        return text
+    }
+    if name == "present_value" && count == 4u64 {
+        let factor = compound_factor(vals[1u64].clone(), vals[2u64].clone())?
+        let k = periods(vals[2u64].clone(), vals[3u64].clone())?
+        let grown = need(try { .Ok(quotient_engine.rational.Rational.pow_i64(factor, k)?) } catch { e => .Err(e) })?
+        let pv = div2(vals[0u64].clone(), grown)?
+        record(mut log, .Evaluate, join([show(vals[0u64].clone()), " / (1 + ", show(vals[1u64].clone()), " / (100 * ", show(vals[2u64].clone()), "))^", std.text.show(k)]), show(pv.clone()))
+        return show(pv)
+    }
+    fail .BadInput
+}

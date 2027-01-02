@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { BIGOPS, DERIVATIVES, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
+import { ACCENT_MARKS, BIGOPS, DERIVATIVES, LOGIC_LATEX, NUMBER_SET_LETTERS, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, limitApproachSign, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -64,7 +64,7 @@ function engineBase(base) {
 
 function notationSuffix(node) {
   const preset = presetPostfix(node)
-  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : null
+  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : preset === 'double-prime' ? '″' : null
 }
 
 let preserveDegreeMarks = false
@@ -73,7 +73,7 @@ function serializedPower(node, base, exponent) {
     if (!base) return '°'
     return preserveDegreeMarks ? '(' + base + ')°' : '(' + base + ' * pi / 180)'
   }
-  if (notationSuffix(node) === '′') return base + '′'
+  if (notationSuffix(node)) return base + notationSuffix(node)
   return base + '^' + exponent
 }
 
@@ -91,18 +91,25 @@ function engineSubscript(node) {
   return engineRow(node.base) + '_' + engineRow(node.lower)
 }
 
-function engineBigop(node) {
-  const body = engineRow(node.body)
-  const variable = node.variable !== undefined ? engineRow(node.variable) : null
-  const lower = node.lower !== undefined ? engineRow(node.lower) : null
-  const upper = node.upper !== undefined ? engineRow(node.upper) : null
+function directedLimitSource(node, write) {
+  return 'limit(' + write(node.body) + ', ' + write(node.variable) + ' -> ' +
+    write(node.lower) + limitApproachSign(node) + ')'
+}
+
+function bigopSource(node, write) {
+  const body = write(node.body)
+  const variable = node.variable !== undefined ? write(node.variable) : null
+  const lower = node.lower !== undefined ? write(node.lower) : null
+  const upper = node.upper !== undefined ? write(node.upper) : null
   if (node.op === 'integral') {
     const args = [body, variable === null ? 'x' : variable]
     if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
     return 'int(' + args.join(', ') + ')'
   }
   if (node.op === 'limit') {
-    return 'limit(' + [body, variable === null ? 'x' : variable, lower === null ? '0' : lower].join(', ') + ')'
+    const side = limitApproachSign(node)
+    if (side) return directedLimitSource(node, write)
+    return 'limit(' + [body, variable ?? 'x', lower ?? '0'].join(', ') + ')'
   }
   const name = node.op === 'product' ? 'product' : 'sum'
   const args = [body]
@@ -111,9 +118,28 @@ function engineBigop(node) {
   return name + '(' + args.join(', ') + ')'
 }
 
+function derivativeSource(node, write) {
+  const name = node.kind === 'partial' ? 'partial' : 'diff'
+  const args = [write(node.body)]
+  if (node.variable !== undefined) args.push(write(node.variable))
+  if (node.order !== undefined) args.push(write(node.order))
+  return name + '(' + args.join(', ') + ')'
+}
+
+function accentSource(node, write) {
+  const body = write(node.body)
+  const only = singleToken(node.body)
+  // Postfix syntax applies to the preceding atom. Group a selection that
+  // comprises multiple nodes, or another structure whose precedence differs.
+  const atomic = only && (only.kind === 'identifier' || only.kind === 'number' ||
+    /^\p{L}$/u.test(only.value))
+  const alreadyGrouped = node.body.children.length === 1 && node.body.children[0].type === 'paren'
+  return (atomic || alreadyGrouped ? body : '(' + body + ')') + ACCENT_MARKS[node.type]
+}
+
 function engineNode(node) {
   switch (node.type) {
-    case 'token': return node.value
+    case 'token': return node.kind === 'symbol' && node.value === '∁' ? 'complement' : node.value
     case 'frac': return '(' + engineRow(node.numerator) + ')/(' + engineRow(node.denominator) + ')'
     case 'sqrt': return 'sqrt(' + engineRow(node.radicand) + ')'
     case 'nthroot': return 'nthroot(' + engineRow(node.index) + ', ' + engineRow(node.radicand) + ')'
@@ -121,6 +147,7 @@ function engineNode(node) {
     case 'abs': return 'abs(' + engineRow(node.body) + ')'
     case 'floor': return 'floor(' + engineRow(node.body) + ')'
     case 'ceil': return 'ceil(' + engineRow(node.body) + ')'
+    case 'overline': case 'vector': return accentSource(node, engineRow)
     case 'paren': case 'bracket': return '(' + engineRow(node.body) + ')'
     case 'sup': return serializedPower(node, engineBase(node.base), engineExponent(node.upper))
     case 'sub': return engineSubscript(node)
@@ -136,20 +163,20 @@ function engineNode(node) {
       if (node.otherwise !== undefined) parts.push(engineRow(node.otherwise))
       return 'piecewise(' + parts.join(', ') + ')'
     }
-    case 'bigop': return engineBigop(node)
-    case 'derivative': {
-      const name = node.kind === 'partial' ? 'partial' : 'diff'
-      const args = [engineRow(node.body)]
-      if (node.variable !== undefined) args.push(engineRow(node.variable))
-      if (node.order !== undefined) args.push(engineRow(node.order))
-      return name + '(' + args.join(', ') + ')'
-    }
+    case 'bigop': return bigopSource(node, engineRow)
+    case 'derivative': return derivativeSource(node, engineRow)
     default: throw new Error('cannot serialize node ' + node.type)
   }
 }
 
 // Joins juxtaposed factors. Writes * when adjacency would change meaning,
 // for example (x + 1)2, or x(y), which the parser reads as a call.
+// Adjacent parentheses after a name select the engine's function-call
+// syntax, even when the parenthesized operand carries an accent.
+function needsAccentBoundary(previous, next) {
+  return /[\p{L}_][\p{L}0-9_]*$/u.test(previous) && next.startsWith('(')
+}
+
 function joinFactors(parts) {
   let out = ''
   for (let i = 0; i < parts.length; i++) {
@@ -159,7 +186,11 @@ function joinFactors(parts) {
       const prev = parts[i - 1]
       const prevEndsWord = /[A-Za-z0-9_]$/.test(prev.text)
       const prevEndsIdent = /[A-Za-z_][A-Za-z0-9_]*$/.test(prev.text)
-      if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
+      if (prev.prefixWord) sep = ' '
+      else if (prevEndsWord && /^[0-9.]/.test(part.text)) sep = /[0-9]$/.test(prev.text) || !prevEndsIdent ? '*' : '*'
+      // A space before an accented parenthesis is already a parser
+      // juxtaposition boundary. Don't invent an editable multiplication node.
+      else if (part.accent && needsAccentBoundary(prev.text, part.text)) sep = ' '
       else if (part.text.startsWith('(') && prevEndsIdent && !prev.isCall) sep = '*'
       else if (prevEndsIdent && /^[A-Za-z_]/.test(part.text)) sep = ' '
       else if (/[)]$/.test(prev.text) && /^[0-9.]/.test(part.text)) sep = '*'
@@ -210,7 +241,7 @@ function engineOperand(nodes, write = engineNode) {
     const text = write(node)
     const next = nodes[i + 1]
     const isCall = isCallPair(node, next)
-    parts.push({ text, isCall })
+    parts.push({ text, isCall, accent: Object.hasOwn(ACCENT_MARKS, node.type), prefixWord: node.type === 'token' && node.kind === 'symbol' && node.value === '∁' })
   }
   const merged = []
   for (let i = 0; i < parts.length; i++) {
@@ -271,8 +302,11 @@ export function toEditorSource(doc) {
       case 'paren': return '(' + editableRow(node.body) + ')'
       case 'bracket': return '[' + editableRow(node.body) + ']'
       case 'abs': return '|' + editableRow(node.body) + '|'
+      case 'overline': case 'vector': return accentSource(node, editableRow)
       case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
       case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
+      case 'bigop': return bigopSource(node, editableRow)
+      case 'derivative': return derivativeSource(node, editableRow)
       default: return engineNode(node)
     }
   }
@@ -292,7 +326,8 @@ function plainRow(r) {
     // Keep distinct source tokens distinct after a plain-only paste. A
     // single authored identifier is already one piece and is never split.
     const joinsName = /[A-Za-z_][A-Za-z0-9_]*$/.test(previous) && /^[A-Za-z0-9_]/.test(next)
-    if (joinsName || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
+    const joinsAccent = Object.hasOwn(ACCENT_MARKS, node.type) && needsAccentBoundary(previous, next)
+    if (joinsName || joinsAccent || (i > 0 && mixedNumberAt(r.children, i - 1) !== null)) parts.push(' ')
     parts.push(next)
     previous = next
   }
@@ -301,6 +336,12 @@ function plainRow(r) {
 
 function group(text) {
   return /^[A-Za-z0-9_.]+$/.test(text) ? text : '(' + text + ')'
+}
+
+// The ordinary call spelling also lets plain-only clipboard targets recover
+// all calculus slots. Empty arguments restore empty editor rows, not arrays.
+function plainCalculusArgument(row) {
+  return toEditorSource(row)
 }
 
 function plainNode(node) {
@@ -314,6 +355,7 @@ function plainNode(node) {
     case 'abs': return '|' + plainRow(node.body) + '|'
     case 'floor': return 'floor(' + plainRow(node.body) + ')'
     case 'ceil': return 'ceil(' + plainRow(node.body) + ')'
+    case 'overline': case 'vector': return accentSource(node, plainRow)
     case 'paren': return '(' + plainRow(node.body) + ')'
     case 'bracket': return '[' + plainRow(node.body) + ']'
     case 'sup': {
@@ -330,20 +372,8 @@ function plainNode(node) {
       if (node.otherwise !== undefined) parts.push(plainRow(node.otherwise) + ' otherwise')
       return '{ ' + parts.join('; ') + ' }'
     }
-    case 'bigop': {
-      let text = node.op
-      if (node.lower !== undefined || node.variable !== undefined) {
-        text += '[' + (node.variable !== undefined ? plainRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? plainRow(node.lower) : '') + ']'
-      }
-      if (node.upper !== undefined) text += ' to ' + plainRow(node.upper)
-      return text + '(' + plainRow(node.body) + ')'
-    }
-    case 'derivative': {
-      let text = node.kind === 'partial' ? 'partial' : 'd/d' + (node.variable !== undefined ? plainRow(node.variable) : 'x')
-      if (node.order !== undefined) text += '^' + group(plainRow(node.order))
-      if (node.kind === 'partial' && node.variable !== undefined) text += '/partial ' + plainRow(node.variable)
-      return text + '(' + plainRow(node.body) + ')'
-    }
+    case 'bigop': return bigopSource(node, plainCalculusArgument)
+    case 'derivative': return derivativeSource(node, plainCalculusArgument)
     default: return ''
   }
 }
@@ -365,6 +395,9 @@ function latexToken(node) {
   const v = node.value
   if (node.kind === 'symbol' && v === 'deg') return BS + 'circ'
   if (node.kind === 'symbol' && v === 'prime') return BS + 'prime'
+  if (node.kind === 'symbol' && v === 'double-prime') return BS + 'prime' + BS + 'prime'
+  if (Object.hasOwn(LOGIC_LATEX, v)) return BS + LOGIC_LATEX[v]
+  if (Object.hasOwn(NUMBER_SET_LETTERS, v)) return BS + 'mathbb{' + NUMBER_SET_LETTERS[v] + '}'
   if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]
   if (GREEK.includes(v)) return BS + v
   if (node.kind === 'identifier' && v.length > 1) return BS + 'mathrm{' + v.replace(/_/g, BS + '_') + '}'
@@ -380,6 +413,7 @@ function latexNode(node) {
   switch (node.type) {
     case 'token': return latexToken(node)
     case 'placeholder': return BS + 'square'
+    case 'overline': case 'vector': return BS + (node.type === 'overline' ? 'overline{' : 'vec{') + latexRow(node.body) + '}'
     case 'frac': return BS + 'frac{' + latexRow(node.numerator) + '}{' + latexRow(node.denominator) + '}'
     case 'sqrt': return BS + 'sqrt{' + latexRow(node.radicand) + '}'
     case 'nthroot': return BS + 'sqrt[' + latexRow(node.index) + ']{' + latexRow(node.radicand) + '}'
@@ -407,7 +441,8 @@ function latexNode(node) {
       let text = symbol
       if (node.op === 'limit') {
         if (node.variable !== undefined || node.lower !== undefined) {
-          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') + '}'
+          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') +
+            (limitApproachSign(node) ? '^{' + limitApproachSign(node) + '}' : '') + '}'
         }
       } else if (node.lower !== undefined || (node.op !== 'integral' && node.variable !== undefined)) {
         text += '_{' + (node.op !== 'integral' && node.variable !== undefined ? latexRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? latexRow(node.lower) : '') + '}'
@@ -517,6 +552,10 @@ export function expressionFromClipboardJson(text) {
     if (type === 'bigop') {
       if (!BIGOPS.includes(n.op)) invalid()
       clean.op = n.op
+      if (n.side !== undefined) {
+        if (!limitApproachSign(n) || !n.variable || !n.lower) invalid()
+        clean.side = n.side
+      }
     }
     if (type === 'derivative') {
       if (!DERIVATIVES.includes(n.kind)) invalid()

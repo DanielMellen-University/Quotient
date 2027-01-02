@@ -15,11 +15,17 @@
 //   pi       shown as the symbol, <= >= != shown as single glyphs
 
 import {
-  abs, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
+  ACCENT_MARKS, LOGIC_INFIX_GLYPHS, LOGIC_LATEX, LOGIC_PREFIX_GLYPHS, NUMBER_SET_LETTERS, abs, accent, bigop, bracket, ceil, createDocument, derivative, emptyRow, frac, hasMatrixCellSeparator, matrix, MATRIX_EDIT_LIMIT,
   floor, nthroot, paren, row, sqrt, sub, subsup, sup, token, typingWordKind,
 } from './math-doc.js'
 
 import { expressionFromClipboardJson, MATH_CLIPBOARD_LIMIT, toEditorSource } from './math-serialize.js'
+
+const ACCENT_KIND = new Map(Object.entries(ACCENT_MARKS).map(([kind, mark]) => [mark, kind]))
+const LOGIC_ATOM = new Set(LOGIC_PREFIX_GLYPHS + '∅ℕℤℚℝℂ')
+const LOGIC_INFIX = new Set(LOGIC_INFIX_GLYPHS)
+const SET_CONTEXT = new Set('∈∉⊂⊆⊃⊇∪∩∁')
+const isSetContext = glyph => SET_CONTEXT.has(glyph)
 
 function lex(source) {
   const tokens = []
@@ -49,7 +55,9 @@ function lex(source) {
     if (/[A-Za-z]/.test(ch)) {
       let j = i + 1
       while (j < source.length && /[A-Za-z]/.test(source[j])) j++
-      tokens.push({ type: 'identifier', text: source.slice(i, j), start, end: j })
+      const word = source.slice(i, j)
+      if (word === 'complement' && source[j] !== '(') tokens.push({ type: 'logical-atom', text: '∁', start, end: j })
+      else tokens.push({ type: 'identifier', text: word, start, end: j })
       i = j
       continue
     }
@@ -70,10 +78,21 @@ function lex(source) {
       i++
       continue
     }
+    if (ch === '′' || ch === "'" || ch === '″') {
+      const adjacent = (ch === '′' || ch === "'") && (source[i + 1] === '′' || source[i + 1] === "'")
+      const double = ch === '″' || adjacent
+      i += adjacent ? 2 : 1
+      tokens.push({ type: 'prime', text: double ? 'double-prime' : 'prime', start, end: i })
+      continue
+    }
+    if (ACCENT_KIND.has(ch)) { tokens.push({ type: 'accent', text: ch, start, end: i + 1 }); i++; continue }
+    if (LOGIC_ATOM.has(ch)) { tokens.push({ type: 'logical-atom', text: ch, start, end: i + 1 }); i++; continue }
+    if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
     if (ch === '=' || ch === '<' || ch === '>') { tokens.push({ type: 'relation', text: ch, start, end: i + 1 }); i++; continue }
     if ('+-*/^_()!,[]{}|'.includes(ch)) { tokens.push({ type: ch, text: ch, start, end: i + 1 }); i++; continue }
-    tokens.push({ type: 'symbol', text: ch, start, end: i + 1 })
-    i++
+    const scalar = String.fromCodePoint(source.codePointAt(i))
+    tokens.push({ type: 'symbol', text: scalar, start, end: i + scalar.length })
+    i += scalar.length
   }
   tokens.push({ type: 'eof', text: '', start: source.length, end: source.length })
   return tokens
@@ -106,11 +125,11 @@ class TypingParser {
   // Parses a sequence until a closer or the end. closers lists tokens that end it.
   sequence(closers) {
     const out = []
-    out.push(...this.relation(closers))
+    out.push(...this.logic(closers))
     while (this.peek().type === ',' && !closers.includes(',')) {
       this.next()
       out.push(span(token(',', 'symbol'), this.behind() - 1, this.behind()))
-      out.push(...this.relation(closers))
+      out.push(...this.logic(closers))
     }
     return out
   }
@@ -118,6 +137,17 @@ class TypingParser {
   // A slot row built from sequence output, remembering its source span.
   slotRow(children, start, end) {
     return span(children.length ? row(children) : emptyRow(), start, end)
+  }
+
+  // Precedence is evaluated by the engine. Keep each authored connective as
+  // an operator in the edit tree, including when either side is unfinished.
+  logic(closers) {
+    const out = this.relation(closers)
+    while (this.peek().type === 'logic' && !closers.includes('logic')) {
+      const t = this.next()
+      out.push(span(token(t.text, 'operator'), t.start, t.end), ...this.relation(closers))
+    }
+    return out
   }
 
   relation(closers) {
@@ -146,7 +176,7 @@ class TypingParser {
 
   startsTerm(t, closers) {
     if (closers.includes(t.type) || CLOSERS.has(t.type)) return false
-    return ['number', 'identifier', '(', '[', '|', 'sqrt', '{'].includes(t.type)
+    return ['number', 'identifier', 'logical-atom', '(', '[', '|', 'sqrt', '{'].includes(t.type)
   }
 
   product(closers) {
@@ -263,9 +293,29 @@ class TypingParser {
 
   postfix(closers) {
     let out = this.primary(closers)
-    while (this.peek().type === '!') {
-      this.next()
-      out = [...out, span(token('!', 'symbol'), this.behind() - 1, this.behind())]
+    for (;;) {
+      const t = this.peek()
+      if (t.type === '!') {
+        this.next()
+        out = [...out, span(token('!', 'symbol'), t.start, t.end)]
+      } else if (t.type === 'prime' && out.length) {
+        this.next()
+        const start = out[0].start
+        const body = out.length === 1 && out[0].type === 'paren'
+          ? out[0].body
+          : this.slotRow(out, start, t.start)
+        const mark = span(token(t.text, 'symbol'), t.start, t.end)
+        out = [span(sup(body, this.slotRow([mark], t.start, t.end)), start, t.end)]
+      } else if (t.type === 'accent' && out.length) {
+        this.next()
+        const start = out[0].start
+        // The serializer adds parens before a mark to delimit a compound
+        // operand. Reuse the row inside them; don't nest new shells on reload.
+        const body = out.length === 1 && out[0].type === 'paren'
+          ? out[0].body
+          : this.slotRow(out, start, t.start)
+        out = [span(accent(ACCENT_KIND.get(t.text), body), start, t.end)]
+      } else break
     }
     return out
   }
@@ -283,6 +333,8 @@ class TypingParser {
   // Braces around piecewise cases, sets, and restrictions are displayed.
   // Plain grouping braces, like those of scripts and radicals, stay hidden.
   literalBraces() {
+    const before = this.tokens[this.at - 2]?.text
+    if (isSetContext(before)) return true
     let depth = 0
     let nested = 0
     for (let k = 0; ; k++) {
@@ -290,7 +342,7 @@ class TypingParser {
       if (t.type === 'eof') return false
       if (t.type === '{') { nested++; depth++; continue }
       if (t.type === '}') {
-        if (nested === 0) return k === 0
+        if (nested === 0) return k === 0 || isSetContext(this.peek(k + 1).text)
         nested--
         depth--
         continue
@@ -304,15 +356,35 @@ class TypingParser {
     }
   }
 
+  accentFollowsGroup() {
+    let level = 0
+    for (let i = 0; this.peek(i).type !== 'eof'; i++) {
+      const type = this.peek(i).type
+      if (type === '(') level++
+      else if (type === ')' && --level === 0) return this.peek(i + 1).type === 'accent'
+    }
+    return false
+  }
+
   primary(closers) {
     const t = this.peek()
-    if (closers.includes(t.type)) return []
+    if (closers.includes(t.type) || t.type === 'logic') return []
     if (t.type === 'number') { this.next(); return [span(token(t.text, 'number'), t.start, t.end)] }
     if (t.type === 'identifier') {
       this.next()
       const after = this.peek()
-      if (after.type === '(') return this.call(t.text)
+      // A space before an accented group is a separate factor, not a
+      // function name plus arguments. This also preserves its caret path.
+      if (after.type === '(' && (!this.accentFollowsGroup() ||
+          (t.end === after.start && typingWordKind(t.text) === 'identifier'))) return this.call(t.text)
       return [span(token(t.text, typingWordKind(t.text)), t.start, t.end)]
+    }
+    // A directly authored Greek name can be the head of a call. Keep an
+    // adjacent group with that name before applying a postfix accent.
+    if (t.type === 'symbol' && /^\p{Script=Greek}$/u.test(t.text) &&
+        this.peek(1).type === '(' && t.end === this.peek(1).start) {
+      this.next()
+      return this.call(t.text)
     }
     if (t.type === '(') return [this.group('(', ')')]
     if (t.type === '[') {
@@ -377,6 +449,32 @@ class TypingParser {
     return span(sqrt(this.slotRow(body, start, end)), start, end)
   }
 
+  // The engine's two-argument arrow spelling carries the approach side.
+  // Reconstruct that notation without turning the trailing sign into a sum.
+  arrowLimit(nameTok, body) {
+    const variable = this.peek()
+    if (variable.type !== 'identifier') return null
+    const arrow = this.peek(1).text === '→' ? 1
+      : this.peek(1).text === '-' && this.peek(2).text === '>' ? 2 : 0
+    if (!arrow) return null
+    const saved = this.at
+    this.at += 1 + arrow
+    const start = this.here()
+    const target = this.sequence([')', ','])
+    const close = this.peek()
+    if (close.type !== ')' && close.type !== 'eof') { this.at = saved; return null }
+    const last = target.at(-1)
+    const side = target.length > 1 && last.type === 'token' && last.kind === 'operator'
+      ? (last.value === '+' ? 'right' : last.value === '-' ? 'left' : undefined)
+      : undefined
+    const end = side ? target.pop().start : close.start
+    if (close.type === ')') this.next()
+    return [span(bigop('limit', {
+      body, variable: this.slotRow([span(token(variable.text, 'identifier'), variable.start, variable.end)], variable.start, variable.end),
+      lower: this.slotRow(target, start, end),
+    }, ['variable', 'lower'], side), nameTok.start, this.behind())]
+  }
+
   call(name) {
     const nameTok = this.tokens[this.at - 1]
     this.next()
@@ -393,6 +491,10 @@ class TypingParser {
       readArg()
       while (this.peek().type === ',') {
         this.next()
+        if ((name === 'limit' || name === 'lim') && args.length === 1) {
+          const result = this.arrowLimit(nameTok, this.slotRow(args[0], spans[0].start, spans[0].end))
+          if (result) return result
+        }
         readArg()
       }
     }
@@ -475,7 +577,7 @@ export function documentFromTyping(text) {
   // Anything left (unbalanced closers) is appended as symbols.
   while (parser.peek().type !== 'eof') {
     const t = parser.next()
-    children.push(token(t.text || t.type, 'symbol'))
+    children.push(span(token(t.text || t.type, 'symbol'), t.start, t.end))
   }
   const doc = createDocument(children.length ? children : undefined)
   doc.caret = { path: [], offset: children.length }
@@ -562,6 +664,8 @@ export function documentFromInputSelection(value, start, end = start, direction 
 }
 
 const LATEX_WORDS = new Set(('alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega').split(' '))
+const LATEX_LOGIC = new Map(Object.entries(LOGIC_LATEX).map(([glyph, name]) => [name, glyph]))
+const LATEX_NUMBER_SETS = new Map(Object.entries(NUMBER_SET_LETTERS).map(([glyph, letter]) => [letter, glyph]))
 const LATEX_OPERATORS = new Map([
   ['cdot', '*'], ['times', '*'], ['div', '/'], ['le', '<='], ['leq', '<='],
   ['ge', '>='], ['geq', '>='], ['ne', '!='], ['neq', '!='], ['infty', 'inf'],
@@ -606,6 +710,9 @@ export function documentFromClipboardLatex(text) {
     if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
       return [frac(group('{', '}', depth), group('{', '}', depth))]
     }
+    if (name === 'overline' || name === 'bar' || name === 'vec') {
+      return [accent(name === 'vec' ? 'vector' : 'overline', group('{', '}', depth))]
+    }
     if (name === 'sqrt') {
       skip()
       const index = source[i] === '[' ? group('[', ']', depth) : null
@@ -627,6 +734,14 @@ export function documentFromClipboardLatex(text) {
       if (closing !== pair[0]) fail()
       return [pair[1](content)]
     }
+    if (name === 'mathbb') {
+      const items = nodes(group('{', '}', depth))
+      const glyph = items.length === 1 && LATEX_NUMBER_SETS.get(items[0].value)
+      if (!glyph) fail()
+      return [token(glyph)]
+    }
+    const logic = LATEX_LOGIC.get(name)
+    if (logic) return [token(logic, LOGIC_INFIX.has(logic) ? 'operator' : 'symbol')]
     if (LATEX_WORDS.has(name)) return [token(name, 'identifier')]
     if (LATEX_OPERATORS.has(name)) return [token(LATEX_OPERATORS.get(name), name === 'infty' ? 'symbol' : 'operator')]
     if (name === ',' || name === '!' || name === ';' || name === ' ') return []

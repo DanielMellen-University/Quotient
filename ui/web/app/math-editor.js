@@ -7,15 +7,15 @@
 // structured document (math-typing.js + math-render.js) is drawn over it.
 
 import { gapAtPoint, renderMath } from './math-render.js'
-import { cloneDocument, getSlot, GREEK_KEY_TOKEN, hasMatrixCellSeparator, isEmptyRow, slotNames } from './math-doc.js'
+import { cloneDocument, getSlot, GREEK_KEY_TOKEN, hasMatrixCellSeparator, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  hasSelection, matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, placeholderPositions, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  hasSelection, matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, placeholderPositions, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection, toggleIntegralBounds,
 } from './math-edit.js'
-import { expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
+import { emptySlots, expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
 import { insertScientificKey, insertSizedMatrix, insertTemplateByName } from './math-templates.js'
-import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, matrixSourceKeepsShape, offsetForPosition } from './math-typing.js'
+import { documentFromInputSelection, documentFromMathClipboard, documentFromTyping, matrixClipboardRows, matrixSourceKeepsShape, offsetForPosition, sourceRange } from './math-typing.js'
 
 // A same-source selection refresh rebuilds spans, not user input. Carry
 // over keyboard-glyph provenance only at an unchanged matching token path.
@@ -148,6 +148,81 @@ export class MathEditor {
     this.sync()
   }
 
+  enableSyntaxValidation({ check, report, descriptionId }) {
+    this.disableSyntaxValidation()
+    this.syntaxDescription = null
+    const ids = (this.input.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+    if (descriptionId && !ids.includes(descriptionId)) {
+      this.syntaxDescription = descriptionId
+      this.input.setAttribute('aria-describedby', [...ids, descriptionId].join(' '))
+    }
+    const queue = createSyntaxQueue(check, result => {
+      if (this.syntaxQueue !== queue || !this.input.isConnected || this.value !== result.source) return
+      this.syntaxResult = result.kind === 'valid' ? { ...result, intent: detectSyntaxIntent(this.doc, result) } : result
+      this.paintSyntaxFeedback()
+      report?.(this.syntaxResult)
+    })
+    this.syntaxQueue = queue
+    this.onSyntaxInput = event => {
+      if (!event.isComposing) this.refreshSyntaxValidation()
+    }
+    this.onSyntaxStart = () => {
+      this.syntaxComposing = true
+      queue.reset()
+      this.syntaxResult = { source: this.value, kind: 'pending' }
+      this.paintSyntaxFeedback()
+      report?.(this.syntaxResult)
+    }
+    this.onSyntaxEnd = () => {
+      this.syntaxComposing = false
+      this.refreshSyntaxValidation()
+    }
+    this.input.addEventListener('input', this.onSyntaxInput)
+    this.input.addEventListener('compositionstart', this.onSyntaxStart)
+    this.input.addEventListener('compositionend', this.onSyntaxEnd)
+    this.refreshSyntaxValidation()
+  }
+
+  disableSyntaxValidation() {
+    if (!this.syntaxQueue) return
+    this.input.removeEventListener('input', this.onSyntaxInput)
+    this.input.removeEventListener('compositionstart', this.onSyntaxStart)
+    this.input.removeEventListener('compositionend', this.onSyntaxEnd)
+    this.syntaxComposing = false
+    this.syntaxQueue.reset()
+    this.syntaxQueue = null
+    this.syntaxResult = null
+    this.input.removeAttribute('aria-invalid')
+    if (this.syntaxDescription) {
+      const ids = (this.input.getAttribute('aria-describedby') || '').split(/\s+/)
+        .filter(id => id && id !== this.syntaxDescription)
+      if (ids.length) this.input.setAttribute('aria-describedby', ids.join(' '))
+      else this.input.removeAttribute('aria-describedby')
+      this.syntaxDescription = null
+    }
+  }
+
+  refreshSyntaxValidation() {
+    if (this.syntaxQueue && !this.syntaxComposing) this.syntaxQueue.update(this.value, localSyntaxState(this.value, this.doc))
+  }
+
+  paintSyntaxFeedback() {
+    if (!this.syntaxQueue) return
+    // Updating a diagnostic does not rebuild the math DOM or disturb the
+    // caret, selection, pointer capture, or scroll position of the editor.
+    for (const mark of this.view.querySelectorAll('.mq-syntax-error, .mq-syntax-opening')) {
+      mark.classList.remove('mq-syntax-error', 'mq-syntax-opening')
+    }
+    const syntax = this.syntaxResult
+    const text = this.value
+    const invalid = syntax?.kind === 'invalid' && syntax.source === text
+    if (invalid) {
+      this.input.setAttribute('aria-invalid', 'true')
+      const targets = syntaxTargets(text, this.doc, syntax.range, syntax.parserKind)
+      if (targets.size) paintSyntaxTargets(this.view, targets)
+    } else this.input.removeAttribute('aria-invalid')
+  }
+
   // Programmatic writes to input.value do not fire input events, so wrap the
   // setter and redraw after each write.
   watchValue() {
@@ -165,6 +240,7 @@ export class MathEditor {
           editor.modelOwned = false
         }
         editor.sync()
+        if (changed) editor.refreshSyntaxValidation()
       },
     })
   }
@@ -254,6 +330,12 @@ export class MathEditor {
     this.input.focus({ preventScroll: true })
     this.sync()
     this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
+  }
+
+  toggleKeyboardIntegralBounds() {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(toggleIntegralBounds)
   }
 
   insertKeyboardMatrix(rows, cols) {
@@ -454,6 +536,7 @@ export class MathEditor {
     const caret = focused && !empty ? this.doc.caret : null
     const selection = caret ? selectionEnvelope(this.doc) : null
     this.view.innerHTML = empty ? '' : renderMath(this.doc, caret, selection)
+    this.paintSyntaxFeedback()
     // The native input keeps its selection for platform integration, but
     // only the typeset range should be painted when that range is visible.
     this.host.classList.toggle('mq-struct-selected', !!selection && selection.from < selection.to)
@@ -483,4 +566,217 @@ export function attachRowEditors(container) {
   const out = []
   for (const input of container.querySelectorAll('input.row-input')) out.push(attachMathEditor(input, { compact: true }))
   return out
+}
+
+const syntaxEncoder = new TextEncoder()
+const MAX_SYNTAX_SOURCE = 8192
+const MAX_SYNTAX_REQUEST = 32768
+const syntaxLimit = () => ({ kind: 'unavailable', message: 'This input exceeds the live parser limits.' })
+
+// Live feedback uses the same core pack as the shipped application. Do not
+// trim the snapshot: its leading bytes are part of every diagnostic span.
+export function createCoreSyntaxCheck(pack) {
+  return source => {
+    if (!pack || typeof pack.call !== 'function') return { kind: 'unavailable' }
+    try {
+      if (source.length > MAX_SYNTAX_SOURCE || syntaxEncoder.encode(source).length > MAX_SYNTAX_SOURCE) return syntaxLimit()
+      const request = { v: 2, op: 'core.parse', input: { source }, options: { steps: false } }
+      // Escaping control characters may make the envelope larger than the source.
+      if (syntaxEncoder.encode(JSON.stringify(request)).length > MAX_SYNTAX_REQUEST) return syntaxLimit()
+      return normalizeSyntaxCheck(source, pack.call(request))
+    } catch {
+      // A missing or incompatible parser is not a mistake in the user's math.
+    }
+    return { kind: 'unavailable' }
+  }
+}
+
+// The general core parser treats an outer coordinate pair as a parenthesized
+// scalar and rejects its comma. Only the existing Graph analyzer can confirm
+// the complete pair, including any restriction. Keep every other diagnostic.
+export function createGraphSyntaxCheck(checkCore, analyzeGraph) {
+  return source => {
+    const result = checkCore(source)
+    if (result.kind !== 'invalid' || result.parserKind !== 'UnexpectedToken' || !result.range ||
+        !source.trimStart().startsWith('(') || source.slice(result.range.start, result.range.end) !== ',') return result
+    try {
+      const graph = analyzeGraph(source)
+      if (graph?.state === 'valid' && (graph.kind === 'point' || graph.kind === 'parametric')) {
+        return { kind: 'valid', graphPair: true }
+      }
+    } catch {
+      // No positive Graph verdict: preserve the original core diagnostic.
+    }
+    return result
+  }
+}
+
+// The parser reports UTF-8 byte boundaries; the editor uses UTF-16 offsets.
+// Reject spans inside a scalar instead of guessing a neighboring glyph.
+export function syntaxCharacterRange(source, span) {
+  if (!Number.isSafeInteger(span?.start) || !Number.isSafeInteger(span?.end) ||
+      span.start < 0 || span.end < span.start) return null
+  let byte = 0
+  let offset = 0
+  let start = null
+  for (const scalar of source) {
+    if (byte === span.start) start = offset
+    if (byte === span.end) return start === null ? null : { start, end: offset }
+    if (byte > span.end) return null
+    const point = scalar.codePointAt(0)
+    byte += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4
+    offset += scalar.length
+  }
+  if (byte === span.start) start = offset
+  return byte === span.end && start !== null ? { start, end: offset } : null
+}
+
+const syntaxLimits = new Set(['InputLimit', 'TokenLimit', 'DepthLimit', 'NumberLimit'])
+
+export function normalizeSyntaxCheck(source, response) {
+  if (response?.v !== 2) return { kind: 'unavailable' }
+  if (response.ok === true && ['expression', 'matrix'].includes(response.result?.kind)) {
+    return { kind: 'valid', matrix: response.result.kind === 'matrix' }
+  }
+  const error = response.error
+  if (response.ok !== false || error?.code !== 'PARSE_ERROR') return { kind: 'unavailable' }
+  if (syntaxLimits.has(error.kind)) return syntaxLimit()
+  return {
+    kind: 'invalid',
+    message: typeof error.message === 'string' && error.message ? error.message : 'Check the expression.',
+    range: syntaxCharacterRange(source, error.span),
+    parserKind: error.kind,
+  }
+}
+
+export const SYNTAX_CHECK_DELAY = 180
+
+// A queue is owned by one editor, not shared across the expression rail.
+export function createSyntaxQueue(check, report, {
+  delay = SYNTAX_CHECK_DELAY, schedule = setTimeout, cancel = clearTimeout,
+} = {}) {
+  let timer = null
+  let latest = null
+  function reset() {
+    if (timer !== null) cancel(timer)
+    timer = null
+    latest = null
+  }
+  return {
+    update(source, local = null) {
+      if (latest?.source === source && latest.local === local?.kind) return
+      reset()
+      const request = { source, local: local?.kind }
+      latest = request
+      const publish = result => {
+        if (latest === request) report({ ...result, source })
+      }
+      if (local) { publish(local); return }
+      publish({ kind: 'pending' })
+      timer = schedule(() => {
+        if (latest !== request) return
+        timer = null
+        const unavailable = () => publish({ kind: 'unavailable' })
+        try {
+          const result = check(source)
+          if (typeof result?.then === 'function') Promise.resolve(result).then(publish, unavailable)
+          else publish(result)
+        } catch { unavailable() }
+      }, delay)
+    },
+    reset,
+  }
+}
+
+// A successful parse confirms syntax, not whether Graph can plot the input.
+// Detect editor intent only after success and honor the typed matrix result.
+export function detectSyntaxIntent(doc, syntax) {
+  // A Graph pair displays its plot tag rather than a duplicate scalar intent.
+  if (syntax?.kind !== 'valid' || syntax.graphPair) return null
+  if (syntax.matrix) return 'Matrix'
+  const root = doc.root || doc
+  let outer = root
+  while (outer.children.length === 1 && outer.children[0].type === 'paren') outer = outer.children[0].body
+  if (outer.children.some(node => node.type === 'token' && node.value === '=')) return 'Equation'
+  const containsIntegral = row => row.children.some(node =>
+    node.type === 'bigop' && node.op === 'integral' ||
+    slotNames(node).some(slot => containsIntegral(getSlot(node, slot))))
+  return containsIntegral(root) ? 'Integral' : 'Expression'
+}
+
+export function localSyntaxState(source, doc) {
+  if (source.length > MAX_SYNTAX_SOURCE || syntaxEncoder.encode(source).length > MAX_SYNTAX_SOURCE) return syntaxLimit()
+  if (!source.trim() && isEmptyRow(doc.root || doc)) return { kind: 'empty' }
+  if (!emptySlots(doc).length) return null
+  // The typing parser pads short matrix rows for rendering. Do not let
+  // those source-less artificial cells suppress the real ragged-array error.
+  const ragged = row => row.children.some(node =>
+    node.type === 'matrix' && sourceRange(node) &&
+      node.cells.some(line => line.some(cell => !sourceRange(cell))) ||
+    slotNames(node).some(slot => ragged(getSlot(node, slot))))
+  if (ragged(documentFromTyping(source).root)) return null
+  return { kind: 'incomplete' }
+}
+
+function sameSyntaxNode(parsed, visible) {
+  if (!visible || parsed.type !== visible.type) return false
+  if (parsed.type === 'token') return parsed.value === visible.value
+  if (parsed.type === 'matrix') return parsed.rows === visible.rows && parsed.cols === visible.cols
+  if (parsed.type === 'bigop') return parsed.op === visible.op
+  if (parsed.type === 'derivative') return parsed.kind === visible.kind
+  return true
+}
+
+// Resolve parser spans against freshly parsed source, never against source
+// ranges left on the visible tree by a structured edit or an undo.
+export function syntaxTargets(source, doc, range, parserKind) {
+  const targets = new Set()
+  if (!range || range.start === range.end) return targets
+  const written = documentFromTyping(source).root
+  const displayed = doc.root || doc
+  const matches = (row, shown) => row.children.length === shown.children.length &&
+    row.children.every((node, i) => sameSyntaxNode(node, shown.children[i]))
+  function collect(parsed, visible, path) {
+    if (!matches(parsed, visible)) {
+      // Serialization may add parentheses around a structured slot, without
+      // showing those parentheses in the editor's owned model.
+      const group = parsed.children.length === 1 && parsed.children[0]
+      if (group?.type === 'paren' && matches(group.body, visible)) collect(group.body, visible, path)
+      return
+    }
+    parsed.children.forEach((node, index) => {
+      const span = sourceRange(node)
+      if (!span || span.start >= range.end || span.end <= range.start) return
+      const shown = visible.children[index]
+      const key = pathKey(path) + '#' + index
+      if (parserKind === 'UnclosedDelimiter' && range.start === span.start && range.end === span.start + 1) {
+        const glyph = { paren: '(', bracket: '[', matrix: '[', abs: '|', floor: '⌊', ceil: '⌈' }[node.type]
+        if (glyph === source[range.start]) { targets.add(key + ':opening'); return }
+      }
+      const inner = slotNames(node).find(name => {
+        const slot = sourceRange(getSlot(node, name))
+        return slot && slot.start <= range.start && slot.end >= range.end && slotNames(shown).includes(name)
+      })
+      if (inner) collect(getSlot(node, inner), getSlot(shown, inner), path.concat({ index, slot: inner }))
+      else if (parserKind !== 'UnclosedDelimiter' || shown.type === 'token') targets.add(key)
+    })
+  }
+  collect(written, displayed, [])
+  return targets
+}
+
+// Decorate the existing editor DOM after rendering; the static gallery and
+// matrix layout are unchanged when no diagnostic is present.
+function paintSyntaxTargets(view, targets) {
+  for (const row of view.querySelectorAll('.mq-row')) {
+    for (const child of row.children) {
+      const index = child.dataset.index
+      if (index === undefined) continue
+      const key = row.dataset.path + '#' + index
+      if (targets.has(key)) child.classList.add('mq-syntax-error')
+      if (targets.has(key + ':opening')) {
+        child.firstElementChild?.firstElementChild?.classList.add('mq-syntax-opening')
+      }
+    }
+  }
 }

@@ -3,7 +3,7 @@
 // and leaves the caret inside exactly one slot.
 
 import {
-  abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, hasMatrixCellSeparator, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
+  LOGIC_INFIX_GLYPHS, LOGIC_PREFIX_GLYPHS, abs, bracket, ceil, cloneDocument, cloneNode, clonePath, emptyRow, floor, frac, getSlot, hasMatrixCellSeparator, isCallPair, isEmptyRow, paren, parentOf, placeholder, presetPostfix,
   rowAt, samePath, samePos, slotNames, sqrt, sub, subsup, sup, token, typingWordKind, GREEK_KEY_TOKEN, SQUARE_DEFAULT_EXPONENT, KEYBOARD_CALL_PAIR, MATRIX_EDIT_LIMIT, RECIPROCAL_DEFAULT_NUMERATOR,
 } from './math-doc.js'
 
@@ -218,7 +218,7 @@ function precedingTemplateBase(r, end) {
 export function insertTemplate(doc, node, options = {}) {
   const copy = cloneNode(node)
   const baseSlot = options.baseSlot
-  if (baseSlot && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
+  if (baseSlot && options.capturePrevious !== false && !hasSelection(doc) && isEmptyRow(getSlot(copy, baseSlot))) {
     const r = caretRow(doc)
     const end = doc.caret.offset
     const start = precedingTemplateBase(r, end)
@@ -229,17 +229,50 @@ export function insertTemplate(doc, node, options = {}) {
     }
   }
   if (hasSelection(doc)) {
-    const picked = baseSlot && selectedExpression(doc)
+    const nested = options.selectionSlotPath && rowAt({ type: 'row', children: [copy] },
+      options.selectionSlotPath.map(slot => ({ index: 0, slot })))
+    const picked = (baseSlot || nested) && selectedExpression(doc)
     deleteExpressionSelection(doc)
-    if (picked) copy[baseSlot] = picked
+    if (picked && nested) nested.children = picked.children
+    else if (picked) copy[baseSlot] = picked
   }
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])
   const index = doc.caret.offset - 1
-  const slot = firstEmptySlot(copy)
-  if (slot) enterSlot(doc, path, index, slot)
+  const target = options.focusSlotPath?.map((slot, i) => ({ index: i === 0 ? index : 0, slot }))
+  const focusedRow = target && rowAt(doc.root, path.concat(target))
+  if (focusedRow && isEmptyRow(focusedRow)) {
+    setCaret(doc, path.concat(target), 0)
+  } else {
+    const slot = firstEmptySlot(copy)
+    if (slot) enterSlot(doc, path, index, slot)
+  }
   clearSelection(doc)
   return doc
+}
+
+// The closest integral owns the command, even if the caret is inside a
+// fraction or another editor structure. Populated bounds are never erased.
+export function toggleIntegralBounds(doc) {
+  for (let path = doc.caret.path; path.length; path = path.slice(0, -1)) {
+    const parent = parentOf(doc.root, path)
+    const node = parent?.node
+    if (node?.type !== 'bigop' || node.op !== 'integral') continue
+    const surrounding = path.slice(0, -1)
+    if (node.lower !== undefined || node.upper !== undefined) {
+      if ((node.lower !== undefined && !isEmptyRow(node.lower)) ||
+          (node.upper !== undefined && !isEmptyRow(node.upper))) return false
+      delete node.lower
+      delete node.upper
+      setCaret(doc, [...surrounding, { index: parent.index, slot: 'body' }], 0)
+    } else {
+      node.lower = emptyRow()
+      node.upper = emptyRow()
+      setCaret(doc, [...surrounding, { index: parent.index, slot: 'lower' }], 0)
+    }
+    return true
+  }
+  return false
 }
 
 function structureIsEmpty(node) {
@@ -745,7 +778,7 @@ export function backspaceExpression(doc) {
     return doc
   }
   const peel = ['frac', 'sub', 'sup', 'subsup'].includes(parent.node.type) && isEmptyRow(active) ||
-    ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil'].includes(parent.node.type)
+    ['sqrt', 'paren', 'bracket', 'abs', 'floor', 'ceil', 'overline', 'vector'].includes(parent.node.type)
   if (!peel || structureIsEmpty(parent.node)) return deleteBackward(doc)
   const nodes = []
   let offset = 0
@@ -760,7 +793,8 @@ export function backspaceExpression(doc) {
   return doc
 }
 
-const TERM_BOUNDARIES = new Set(['+', '-', '=', '<', '>', '<=', '>=', '!=', ',', ';'])
+const LOGIC_BOUNDARIES = new Set(LOGIC_INFIX_GLYPHS + LOGIC_PREFIX_GLYPHS)
+const TERM_BOUNDARIES = new Set(['+', '-', '=', '<', '>', '<=', '>=', '!=', ',', ';', ...LOGIC_BOUNDARIES])
 
 export function insertNotation(doc, key) {
   if (!['/', '^', '_'].includes(key)) return false
@@ -769,7 +803,7 @@ export function insertNotation(doc, key) {
   const r = caretRow(doc)
   const end = doc.caret.offset
   let start = end
-  if (!selected && end > 0) {
+  if (!selected && end > 0 && !LOGIC_BOUNDARIES.has(r.children[end - 1].value)) {
     start--
     if (key === '/') {
       while (start > 0 && !TERM_BOUNDARIES.has(r.children[start - 1].value)) start--

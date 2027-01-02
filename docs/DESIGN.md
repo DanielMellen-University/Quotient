@@ -34,7 +34,6 @@ Quotient/
   ui/              Blood 0.0.21 GPU UI using pkg/ui + ui.web (web first, Linux desktop bonus)
   docs/            DESIGN.md (mirror of this plan), UI_SPIKE.md, WALKTHROUGH.md, media/
   .github/         Linux CI (Blood 0.0.21 native + wasm32, UI tests, Playwright smoke, Pages deploy)
-  BACKLOG.md       Ticket index mirrored from AgentBoard QT-001..QT-117
   README.md
 ```
 

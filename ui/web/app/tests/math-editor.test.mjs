@@ -623,6 +623,240 @@ test('grouping braces remain hidden in scripts, radicals, and grouped expression
   assert.equal(nested.root.children[0].upper.children[0].type, 'sub')
 })
 
+import { createCoreSyntaxCheck, createGraphSyntaxCheck } from '../math-editor.js'
+
+test('live syntax uses shipped core.parse v2 with the exact untrimmed source', () => {
+  const requests = []
+  const check = createCoreSyntaxCheck({
+    call(request) {
+      requests.push(request)
+      return { v: 2, ok: true, result: { kind: 'expression' } }
+    },
+  })
+  assert.deepEqual(check('  π + 1  '), { kind: 'valid', matrix: false })
+  assert.deepEqual(requests, [{ v: 2, op: 'core.parse', input: { source: '  π + 1  ' }, options: { steps: false } }])
+})
+
+test('live syntax distinguishes typed matrix results and neutral pack absence', () => {
+  assert.deepEqual(createCoreSyntaxCheck({ call: () => ({ v: 2, ok: true, result: { kind: 'matrix' } }) })('[[1]]'),
+    { kind: 'valid', matrix: true })
+  for (const pack of [null, { call() { throw Error('Unavailable') } },
+    { call: () => ({ ok: true, result: { kind: 'expression' } }) },
+    { call: () => ({ v: 2, ok: true, result: { kind: 'text' } }) }]) {
+    assert.deepEqual(createCoreSyntaxCheck(pack)('x'), { kind: 'unavailable' })
+  }
+})
+
+test('Graph confirms a complete pair only through its own analyzer, preserving exact source', () => {
+  const core = createCoreSyntaxCheck({ call({ input: { source } }) {
+    const start = new TextEncoder().encode(source.slice(0, source.indexOf(','))).length
+    return { v: 2, ok: false, error: {
+      code: 'PARSE_ERROR', kind: 'UnexpectedToken', message: 'Expected closing parenthesis',
+      span: { start, end: start + 1 },
+    } }
+  } })
+  for (const [source, kind] of [[' (π, 3) ', 'point'], ['(cos(t), sin(t)){t > 0}', 'parametric']]) {
+    const seen = []
+    const check = createGraphSyntaxCheck(core, input => {
+      seen.push(input)
+      return { state: 'valid', kind }
+    })
+    const parsed = check(source)
+    assert.deepEqual(seen, [source])
+    assert.deepEqual(parsed, { kind: 'valid', graphPair: true })
+    assert.equal(detectSyntaxIntent(documentFromTyping(source), parsed), null)
+    assert.equal(core(source).kind, 'invalid')
+  }
+})
+
+test('Graph preserves core diagnostics unless the analyzer verifies the whole coordinate pair', () => {
+  const source = '(2,,3)'
+  const result = { kind: 'invalid', parserKind: 'UnexpectedToken', range: { start: 2, end: 3 }, message: 'Check the expression.' }
+  for (const analyzer of [
+    () => ({ state: 'invalid', kind: 'error' }),
+    () => ({ state: 'invalid', kind: 'point' }),
+    () => ({ state: 'valid', kind: 'explicit' }),
+    () => null,
+    () => { throw new Error('Graph analyzer unavailable') },
+  ]) {
+    assert.equal(createGraphSyntaxCheck(() => result, analyzer)(source), result)
+  }
+  for (const [input, diagnostic] of [
+    [source, { kind: 'unavailable' }],
+    [source, { kind: 'valid', matrix: true }],
+    [source, { ...result, range: { start: 4, end: 5 } }],
+    [source, { ...result, range: null }],
+    [source, { ...result, parserKind: 'MismatchedDelimiter' }],
+    ['f(2,3)', { ...result, range: { start: 3, end: 4 } }],
+  ]) {
+    const check = createGraphSyntaxCheck(() => diagnostic, () => assert.fail('non-pair diagnosis called Graph analyzer'))
+    assert.equal(check(input), diagnostic)
+  }
+})
+
+import { syntaxCharacterRange } from '../math-editor.js'
+
+test('syntax spans map leading whitespace and Unicode scalars exactly to editor offsets', () => {
+  const text = ' π😀*'
+  assert.deepEqual(syntaxCharacterRange(text, { start: 1, end: 3 }), { start: 1, end: 2 })
+  assert.deepEqual(syntaxCharacterRange(text, { start: 3, end: 7 }), { start: 2, end: 4 })
+  assert.deepEqual(syntaxCharacterRange(text, { start: 7, end: 8 }), { start: 4, end: 5 })
+  assert.deepEqual(syntaxCharacterRange(text, { start: 8, end: 8 }), { start: 5, end: 5 })
+  for (const span of [undefined, { start: 2, end: 3 }, { start: 3, end: 6 }, { start: 8, end: 9 },
+    { start: -1, end: 0 }, { start: 4, end: 3 }, { start: 0.5, end: 1 }]) {
+    assert.equal(syntaxCharacterRange(text, span), null)
+  }
+})
+
+test('live syntax reports v2 syntax diagnostics but not parser capacities or stale protocol', () => {
+  const bad = { code: 'PARSE_ERROR', kind: 'UnexpectedToken', message: 'Expected an expression.', span: { start: 5, end: 6 } }
+  const result = (error, v = 2) => createCoreSyntaxCheck({ call: () => ({ v, ok: false, error }) })(' π +*')
+  assert.deepEqual(result(bad), {
+    kind: 'invalid', message: bad.message, range: { start: 4, end: 5 }, parserKind: 'UnexpectedToken',
+  })
+  for (const kind of ['InputLimit', 'TokenLimit', 'DepthLimit', 'NumberLimit']) {
+    assert.deepEqual(result({ ...bad, kind }), { kind: 'unavailable', message: 'This input exceeds the live parser limits.' })
+  }
+  assert.deepEqual(result(bad, 1), { kind: 'unavailable' })
+  assert.deepEqual(result({ ...bad, code: 'OUTPUT_LIMIT' }), { kind: 'unavailable' })
+  assert.equal(result({ ...bad, span: { start: 2, end: 3 } }).range, null)
+})
+
+test('live syntax guards source byte limits and escaped envelope size before calling core', () => {
+  const calls = []
+  const check = createCoreSyntaxCheck({ call(req) {
+    calls.push(req.input.source)
+    return { v: 2, ok: true, result: { kind: 'expression' } }
+  } })
+  assert.equal(check('π'.repeat(4096)).kind, 'valid')
+  assert.equal(check('π'.repeat(4097)).kind, 'unavailable')
+  assert.equal(check('\u0001'.repeat(6000)).kind, 'unavailable')
+  assert.equal(check('x'.repeat(8193)).kind, 'unavailable')
+  assert.deepEqual(calls, ['π'.repeat(4096)])
+})
+
+import { createSyntaxQueue, SYNTAX_CHECK_DELAY } from '../math-editor.js'
+
+function manualSyntaxClock() {
+  const jobs = new Map()
+  let id = 0
+  return {
+    schedule(job, delay) { assert.equal(delay, SYNTAX_CHECK_DELAY); jobs.set(++id, job); return id },
+    cancel(key) { jobs.delete(key) },
+    flush() { for (const [key, job] of jobs) { jobs.delete(key); job() } },
+    size() { return jobs.size },
+  }
+}
+
+test('each editor debounces bursts, publishes neutral local state, and cancels retired timers', () => {
+  const clock = manualSyntaxClock()
+  const calls = []
+  const states = []
+  const queue = createSyntaxQueue(source => { calls.push(source); return { kind: 'valid' } }, value => states.push(value), clock)
+  queue.update('x')
+  queue.update('x+')
+  queue.update('x+1')
+  queue.update('x+1')
+  assert.equal(clock.size(), 1)
+  assert.deepEqual(calls, [])
+  clock.flush()
+  assert.deepEqual(calls, ['x+1'])
+  assert.deepEqual(states.at(-1), { source: 'x+1', kind: 'valid' })
+  queue.update('x^', { kind: 'incomplete' })
+  assert.deepEqual(states.at(-1), { source: 'x^', kind: 'incomplete' })
+  queue.update('retired')
+  queue.reset()
+  clock.flush()
+  assert.deepEqual(calls, ['x+1'])
+})
+
+test('late results cannot paint an earlier request or an editor that was retired', async () => {
+  const clock = manualSyntaxClock()
+  const results = []
+  const states = []
+  const queue = createSyntaxQueue(() => new Promise((resolve, reject) => results.push({ resolve, reject })),
+    value => states.push(value), clock)
+  queue.update('first')
+  clock.flush()
+  queue.update('second')
+  clock.flush()
+  results[0].resolve({ kind: 'invalid' })
+  results[1].reject(Error('No pack'))
+  await Promise.resolve()
+  assert.deepEqual(states.map(result => [result.source, result.kind]), [
+    ['first', 'pending'], ['second', 'pending'], ['second', 'unavailable'],
+  ])
+  queue.update('retired')
+  clock.flush()
+  queue.reset()
+  results[2].resolve({ kind: 'valid' })
+  await Promise.resolve()
+  assert.deepEqual(states.at(-1), { kind: 'pending', source: 'retired' })
+})
+
+import { detectSyntaxIntent } from '../math-editor.js'
+
+test('intent comes from successful syntax and distinguishes outer equations, integrals and matrices', () => {
+  const intent = text => detectSyntaxIntent(documentFromTyping(text), { kind: 'valid' })
+  assert.equal(intent('((y=x^2))'), 'Equation')
+  assert.equal(intent('int(x,x)+2'), 'Integral')
+  assert.equal(intent('f(y=x)'), 'Expression')
+  assert.equal(intent('x<3'), 'Expression')
+  const matrixDoc = documentFromTyping('[[1,2],[3,4]]')
+  assert.equal(detectSyntaxIntent(matrixDoc, { kind: 'valid', matrix: true }), 'Matrix')
+  assert.equal(detectSyntaxIntent(matrixDoc, { kind: 'invalid', matrix: true }), null)
+})
+
+import { localSyntaxState } from '../math-editor.js'
+
+test('real empty slots are neutral but the typing parser’s artificial ragged padding is not', () => {
+  const state = source => localSyntaxState(source, documentFromTyping(source))?.kind ?? null
+  assert.equal(state('  '), 'empty')
+  assert.equal(state('2/'), 'incomplete')
+  assert.equal(state('x^(1/)'), 'incomplete')
+  assert.equal(state('[[1,],[2,3]]'), 'incomplete')
+  assert.equal(state('[[1],[2,3]]'), null)
+  assert.equal(state('([[1],[2,3]])'), null)
+  assert.equal(state('[[1,2],[3,4]]'), null)
+  const blank = createDocument([matrix(2, 2)])
+  assert.equal(localSyntaxState(toPlainText(blank), blank)?.kind, 'incomplete')
+  assert.equal(state('π'.repeat(4097)), 'unavailable')
+})
+
+test('unknown astral input stays one glyph with one complete source span', () => {
+  const [left, operator, glyph] = documentFromTyping('x+😀').root.children
+  assert.equal(left.value, 'x')
+  assert.equal(glyph.value, '😀')
+  assert.equal(operator.value, '+')
+  assert.deepEqual([glyph.start, glyph.end], [2, 4])
+})
+
+test('unmatched closing delimiters and trailing symbols retain exact source spans', () => {
+  const bracket = documentFromTyping(' x ]').root.children.at(-1)
+  assert.deepEqual([bracket.value, bracket.start, bracket.end], [']', 3, 4])
+  const [, glyph, right] = documentFromTyping('x😀y').root.children
+  assert.deepEqual([glyph.start, glyph.end, right.start], [1, 3, 3])
+})
+
+import { syntaxTargets } from '../math-editor.js'
+
+test('syntax targets mark only the nested bad token and do not guess at zero-length input', () => {
+  const source = '1/(x + @)'
+  const doc = documentFromTyping(source)
+  assert.deepEqual([...syntaxTargets(source, doc, { start: 7, end: 8 })], ['0.denominator/0.body#2'])
+  assert.deepEqual([...syntaxTargets(source, doc, { start: 9, end: 9 })], [])
+  assert.deepEqual([...syntaxTargets(source, documentFromTyping('y'), { start: 7, end: 8 })], [])
+  const glyph = 'π+😀'
+  assert.deepEqual([...syntaxTargets(glyph, documentFromTyping(glyph), { start: 2, end: 4 })], ['#2'])
+})
+
+test('unclosed visible fences target only the opener and invisible radical delimiters stay message-only', () => {
+  for (const [source, expected] of [['(x+y', ['#0:opening']], ['sqrt(3', []], ['√(3', []]]) {
+    const start = source.indexOf('(')
+    assert.deepEqual([...syntaxTargets(source, documentFromTyping(source), { start, end: start + 1 }, 'UnclosedDelimiter')], expected)
+  }
+})
+
 test('matrix clipboard parses CRLF TSV, including empty fields and vector rows', () => {
   const fields = matrixClipboardRows('1\t2\r\n\t4\r\n')
   assert.deepEqual(fields.map(line => line.map(cell => cell.children[0].value)), [['1', '2'], [undefined, '4']])
@@ -679,4 +913,12 @@ test('matrix paste rejects bare semicolons and detects topology loss after repar
   }
   const valid = createDocument([matrix(2, 2, matrixClipboardRows('min(x,y),2\n[[1,2]],4'))])
   assert.equal(matrixSourceKeepsShape(valid), true)
+})
+
+test('QT-144 derivative order has one editable caret path and a static numerator mirror', () => {
+  const doc = createDocument([derivative('derivative', { body: [id('x')], variable: [id('x')], order: [num(2)] })])
+  const output = html(doc)
+  assert.equal((output.match(/data-path="0\.order"/g) ?? []).length, 1)
+  assert.match(output, /<sup class="mq-deriv-order" aria-hidden="true">2<\/sup>/)
+  assert.match(output, /data-slot="order"/)
 })

@@ -48,7 +48,7 @@ console.log(`core pack info: ${JSON.stringify(info)}`);
 
 const core = openEngine(coreBytes);
 const engine = openEngine(engineBytes);
-const coreOps = new Set(["version", "parse", "format", "classify", "record_steps", "matrix"]);
+const coreOps = new Set(["version", "parse", "format", "classify", "record_steps"]);
 
 function rawText(client, text) {
   return JSON.stringify(client.callRaw(new TextEncoder().encode(text)));
@@ -68,7 +68,21 @@ for (const { label, op, input, expected } of goldens) {
     throw new Error(`${label} ${op} ${JSON.stringify(input)}: ${error.message}`, { cause: error });
   }
 }
-console.log(`core pack goldens: ${goldens.length} passed (parse, format, classify, version, record_steps, matrix)`);
+console.log("core pack goldens: " + goldens.length + " passed (parse, format, classify, version, record_steps)");
+
+// Matrix moved to the linalg pack. Core rejects the matrix operation, and
+// the standalone engine still answers it.
+const matrixGoldens = readGoldens(directory).filter(({ op }) => op === "matrix");
+assert.ok(matrixGoldens.length >= 10, "matrix golden coverage below 10 cases: " + matrixGoldens.length);
+for (const { label, input } of matrixGoldens) {
+  const request = { v: 1, op: "matrix", input };
+  const answer = core.call(request);
+  if (answer.ok !== false || !answer.error || answer.error.code !== "UNKNOWN_OP") {
+    throw new Error(label + " matrix " + JSON.stringify(input) + ": core still answers matrix");
+  }
+  engine.call(request);
+}
+console.log("core rejects matrix: " + matrixGoldens.length + " goldens");
 
 // Parser corpus: 5,000 generated inputs, accepted and rejected, through parse
 // and format. The core pack must match the standalone engine byte for byte.

@@ -2,12 +2,12 @@
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
 import { MAX_POINT_LABEL, MAX_POINT_LIST, MAX_TABLE_COORDINATE, POINT_LABEL_CHOICES, analyzePointList, plotPointList, plotPointTable, pointList, resolvePointLabel, tableCoordinate, updatePointLabel } from './graph-points.js'
-import { esc, mathHtml, tidy } from './mathfmt.js'
-import { ACTIONS, EXAMPLES, emptyHtml, resultHtml } from './solve.js'
+import { esc, graphRowBadgesHtml, mathHtml, tidy } from './mathfmt.js'
+import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors, mathEditorFor } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck, createGraphSyntaxCheck, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropTarget, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, placeGraphItem, removeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -28,8 +28,11 @@ const state = {
   rows: [], nextId: 1, nextNumber: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
+let checkSyntax, checkGraphSyntax
 const packs = createPackLoader()
 let solveSeq = 0
+let pendingSolve = null
+let failedPackInput = null
 const graph = new GraphView($('graph-canvas'))
 let frameQueued = false
 let settleTimer = 0
@@ -133,6 +136,7 @@ function chooseOperation(id) {
 }
 
 function runRegistryOperation(op) {
+  nextSolveOutput()
   const text = $('solve-input').value.trim()
   const check = validateOperationInputs(op.id, text)
   if (!check.ok) {
@@ -162,7 +166,7 @@ function mountActionBars() {
     isAvailable: id => packs.isAvailable(id),
     load: id => packs.load(id),
     onChange: fn => packs.onChange(fn),
-    begin: () => { keyboardRetry = null; return ++solveSeq },
+    begin: nextSolveOutput,
     isCurrent: ticket => ticket === solveSeq,
     loading(pack) {
       state.solved = null
@@ -197,9 +201,8 @@ function mountActionBars() {
     ...base,
     readInput: () => $('solve-input').value,
     cancelled: () => {
-      solveSeq++
+      nextSolveOutput()
       state.solved = null
-      keyboardRetry = null
       $('solve-output').innerHTML = emptyHtml()
     },
     activate: id => solveActions.run(id),
@@ -276,14 +279,27 @@ function renderActions() {
   $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
 }
 
-function updateHint() {
-  const text = $('solve-input').value
-  const a = engine.hint(text)
+function syntaxStatusText(result, empty = 'Enter an expression') {
+  if (result.kind === 'empty') return empty
+  if (result.kind === 'incomplete') return 'Fill the empty math slots.'
+  if (result.kind === 'invalid') return result.message
+  if (result.kind === 'unavailable') return result.message || 'Live syntax check unavailable.'
+  if (result.kind === 'valid') return 'Detected: ' + result.intent
+  return ''
+}
+
+function renderSolveSyntax(result) {
   const hint = $('solve-hint')
-  const bad = a.state === 'invalid'
+  const bad = result.kind === 'invalid'
   $('solve-form').classList.toggle('invalid', bad)
   hint.classList.toggle('error', bad)
-  hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+  hint.dataset.validation = result.kind
+  hint.textContent = syntaxStatusText(result)
+}
+
+// The action bar still uses its existing applicability checks. Live syntax
+// is driven by editor snapshots, not by action, angle, or Solve state.
+function updateHint() {
   queueMicrotask(() => keyboardActions?.refresh())
 }
 
@@ -296,32 +312,91 @@ function packErrorHtml(message) {
     '<div class="result-actions"><button type="button" class="secondary" data-act="retry-pack">Try again</button></div></div>'
 }
 
-async function solve() {
+function nextSolveOutput() {
+  pendingSolve = null
+  failedPackInput = null
   keyboardRetry = null
-  const text = $('solve-input').value.trim()
-  const seq = ++solveSeq
-  const op = state.operation ? getOperationSafe(state.operation) : operationForChip(state.action)
-  const packId = packForOperation(op.id, text, t => packForSolve(t, state.action))
+  return ++solveSeq
+}
+
+function cancelPendingSolve() {
+  if (pendingSolve?.seq !== solveSeq) return false
+  nextSolveOutput()
+  if ($('solve-output').querySelector('.pack-loading')) $('solve-output').innerHTML = emptyHtml()
+  return true
+}
+
+async function solve(previous) {
+  const text = previous?.text ?? $('solve-input').value.trim()
+  const seq = nextSolveOutput()
+  const action = previous?.action ?? state.action
+  const angleMode = engine.angleMode
+  const opId = previous?.opId ?? state.operation
+  const op = opId ? getOperationSafe(opId) : operationForChip(action)
+  const packId = packForOperation(op.id, text, t => packForSolve(t, action))
+  pendingSolve = { seq, text }
   // Show the indicator only when this solve has to wait for a pack download.
-  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) $('solve-output').innerHTML = packLoadingHtml(packId)
+  if (packs.isAvailable(packId) && !packs.isLoaded(packId)) {
+    state.solved = null
+    $('solve-output').innerHTML = packLoadingHtml(packId)
+  }
   const got = await packs.load(packId)
   if (seq !== solveSeq) return
+  pendingSolve = null
   if (got.status === 'error') {
     state.solved = null
+    failedPackInput = text
     $('solve-output').innerHTML = packErrorHtml(got.message)
     return
   }
-  // Domain packs that are not split out yet, and loaded packs whose
-  // operations are not routed yet, are answered by the loaded engine.
-  if (engine.angleMode === 'deg') engine.bind(bindings())
-  const r = engine.solve(text, state.action)
-  state.solved = { text, r, action: state.action, angleMode: engine.angleMode }
+  let r
+  const angleSensitive = TRIG.test(text) || text.includes('°')
+  const packAngleSafe = angleMode === 'rad' || !angleSensitive
+  if (packAngleSafe && op.id === 'solve.auto' && packId === 'linalg' && got.status === 'ready' && got.instance) {
+    try {
+      const response = got.instance.call({ v: 2, op: 'linalg.matrix', input: { source: text } })
+      r = matrixPackAnswer(response, text)
+    } catch { /* ordinary solver still serves requests the pack cannot answer */ }
+  }
+  const namedRequest = namedPackInput(op, packId, text)
+  if (!r && namedRequest && got.status === 'ready') {
+    if (packAngleSafe) {
+      r = namedPackAnswer(got.instance, namedRequest, op.label, () => {
+        if (angleMode === 'deg') engine.bind(bindings())
+        const existing = engine.solve(text, action)
+        // Only reuse the bridge if the submitted expression actually ran the
+        // requested operation. A plain integrand being simplified is not an integral.
+        if (existing.ok && 'calculus.' + existing.op === namedRequest.op) return existing
+        return angleMode === 'deg' && existing.error === UNSUPPORTED_DEGREES ? existing : null
+      })
+    } else if (packId === 'calculus') r = { ok: false, error: UNSUPPORTED_DEGREES }
+  }
+  if (angleMode === 'deg' && r?.ok && packAnswerUsesRadianTrig(r)) r = { ok: false, error: UNSUPPORTED_DEGREES }
+  if (!r) {
+    if (angleMode === 'deg') engine.bind(bindings())
+    const bridge = engine.solve(text, action)
+    r = bridge
+    if (angleMode === 'rad' && op.id === 'solve.auto' && packId === 'calculus' && got.status === 'ready') {
+      try {
+        const response = got.instance.call({ v: 2, op: 'calculus.auto', input: { source: text } })
+        r = withSolveDetails(packAnswer(response, response?.result?.op || 'Calculus'), bridge)
+      } catch { /* an unavailable pack answer cannot replace a supported bridge result */ }
+    }
+    if (angleMode === 'rad' && op.solveChip && packId === 'algebra' && got.status === 'ready') {
+      try {
+        const response = got.instance.call(algebraPackInput(text, op.engineCommand, bridge.op))
+        r = withAlgebraSolveDetails(packAnswer(response, response?.result?.op || 'Algebra'), bridge)
+      } catch { /* preserve the bridge result for unsupported pack responses */ }
+    }
+  }
+  const replayPack = got.status === 'ready' && ['algebra', 'calculus', 'linalg'].includes(packId)
+  state.solved = { text, r, action, angleMode, opId: op.id, replayPack }
   $('solve-output').innerHTML = resultHtml(text, r)
-  if (state.view === 'split' && r.ok && r.plottable) graphThis()
+  if (!previous && state.view === 'split' && r.ok && r.plottable) graphThis()
 }
 
-function solveSafely() {
-  solve().catch(fail)
+function solveSafely(previous) {
+  solve(previous).catch(fail)
 }
 
 function useExample(ex) {
@@ -427,12 +502,14 @@ function graphItemBody(r) {
     '" rows="2" placeholder="Inline math: \\(x^2\\)">\n' + esc(r.source) + '</textarea>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
-    '"><div class="row-sub"></div>' + pointLabelControls(r, true) + '</div>'
+    '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite">' +
+    '<div class="row-validation"><span></span></div><div class="row-plot"></div></div>' + pointLabelControls(r, true) + '</div>'
 }
 
 function renderRows() {
   cancelRailDrag()
   keyboardMoveId = null
+  for (const field of $('rows').querySelectorAll('.row-input')) mathEditorFor(field)?.disableSyntaxValidation()
   $('rows').innerHTML = state.rows.map(r =>
     '<div role="listitem" class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
     '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
@@ -446,8 +523,18 @@ function renderRows() {
     '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight" aria-pressed="false" title="Drag, or use Alt + arrows to move in, out, up or down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
-  for (const r of state.rows) renderSub(r)
-  attachRowEditors($('rows'))
+  for (const editor of attachRowEditors($('rows'))) {
+    const id = Number(editor.input.closest('.row').dataset.id)
+    const item = state.rows.find(row => row.id === id && isGraphExpression(row))
+    if (!item) continue
+    editor.enableSyntaxValidation({
+      check: checkGraphSyntax, descriptionId: 'row-hint-' + id,
+      report: () => {
+        if (rowEl(item)?.querySelector('.row-input') === editor.input) renderRowSyntax(item)
+      },
+    })
+    renderSub(item)
+  }
   refreshFolderRail()
   renderSliders()
   renderLegend()
@@ -463,6 +550,30 @@ function analyzeGraphRow(source) {
 }
 
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
+
+function renderRowSyntax(r) {
+  const el = rowEl(r)
+  const sub = el?.querySelector('.row-sub')
+  if (!sub) return
+  const result = mathEditorFor(el.querySelector('.row-input'))?.syntaxResult
+  const syntax = result?.source === r.source ? result : null
+  const status = sub.querySelector('.row-validation > span')
+  const plot = sub.querySelector('.row-plot')
+  const kind = syntax?.kind || 'pending'
+  const intent = kind === 'valid' && syntax.intent
+  const message = intent || kind !== 'valid' && kind !== 'pending'
+    ? syntaxStatusText(syntax, 'Enter an equation') : ''
+  const className = kind === 'invalid' ? 'err' : intent ? 'validation-intent' : ''
+  if (sub.dataset.validation !== kind) sub.dataset.validation = kind
+  if (status.className !== className) status.className = className
+  if (status.textContent !== message) {
+    status.textContent = message
+    status.title = message
+  }
+  // A debounced result must not move the Graph keyboard while the user
+  // reaches for it. Hide conflicting plot hints without collapsing the slot.
+  plot.inert = kind === 'invalid' || kind === 'incomplete'
+}
 
 function refreshFolderRail() {
   let focusFolder
@@ -500,19 +611,22 @@ function refreshFolderRail() {
 function renderSub(r) {
   if (!isGraphExpression(r)) return
   const el = rowEl(r)
-  if (!el) return
+  const plot = el?.querySelector('.row-plot')
+  if (!plot) return
   const a = analyzeGraphRow(r.source)
-  const sub = el.querySelector('.row-sub')
-  el.querySelector('.point-label-controls').hidden = a.state !== 'valid' || a.kind !== 'point'
-  if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
-  if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
-  const bound = bindings()
-  const missing = a.params.filter(p => !(p in bound))
-  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
-  if (a.kind && a.kind !== 'explicit') html += '<span class="tag">' + esc(a.kind) + '</span>'
-  for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
-  if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
-  sub.innerHTML = html
+  const controls = el.querySelector('.point-label-controls')
+  if (controls) controls.hidden = a.state !== 'valid' || a.kind !== 'point'
+  let html = ''
+  if (a.state === 'invalid') html = '<span>' + esc(a.hint) + '</span>'
+  if (a.state === 'valid') {
+    const bound = bindings()
+    const missing = a.params.filter(p => !(p in bound))
+    html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint) + graphRowBadgesHtml(a.kind)
+    for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
+    if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
+  }
+  if (plot.innerHTML !== html) plot.innerHTML = html
+  renderRowSyntax(r)
 }
 
 function renderLegend() {
@@ -745,6 +859,7 @@ function runCurveAction(index) {
     toast('<span class="toast-lead">' + lead + '</span>' + mathHtml(answer))
     return
   }
+  nextSolveOutput()
   state.solved = { text: res.problem, angleMode: engine.angleMode, curve: { id: row.id, index }, r: { ok: true, text: answer, op: res.action, verified: false, meta: res.steps.length + ' steps recorded', plottable: false, steps: res.steps } }
   $('solve-input').value = res.problem
   updateHint()
@@ -1226,6 +1341,8 @@ function wireRail() {
       renderLegend()
     } else if (b.classList.contains('del')) {
       const removedEl = rowEl(r)
+      // In-place removal does not run renderRows' validator cleanup.
+      mathEditorFor(removedEl?.querySelector('.row-input'))?.disableSyntaxValidation()
       cancelRailDrag()
       setKeyboardMove(null)
       const removedAt = removeGraphItem(state.rows, r.id)
@@ -1309,14 +1426,21 @@ function wireShell() {
   for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', guard(() => setView(t.dataset.view)))
   $('theme-btn').addEventListener('click', guard(() => setTheme(state.theme === 'dark' ? 'light' : 'dark')))
   $('solve-form').addEventListener('submit', guard(e => { e.preventDefault(); solveSafely() }))
-  $('solve-input').addEventListener('input', guard(updateHint))
+  $('solve-input').addEventListener('input', guard(() => {
+    const text = $('solve-input').value.trim()
+    if (pendingSolve && pendingSolve.text !== text) cancelPendingSolve()
+    if (failedPackInput !== null && failedPackInput !== text) {
+      nextSolveOutput()
+      $('solve-output').innerHTML = emptyHtml()
+    }
+    updateHint()
+  }))
   $('solve-input').addEventListener('keydown', guard(e => {
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); solveSafely() }
   }))
   $('clear-btn').addEventListener('click', guard(() => {
     keyboardActions?.cancel()
-    solveSeq++
-    keyboardRetry = null
+    nextSolveOutput()
     $('solve-input').value = ''
     state.solved = null
     $('solve-output').innerHTML = emptyHtml()
@@ -1329,7 +1453,7 @@ function wireShell() {
     state.action = Number(b.dataset.i)
     state.operation = null
     renderActions()
-    if (state.solved) solveSafely()
+    if (state.solved || pendingSolve?.seq === solveSeq) solveSafely()
   }))
 
   $('see-all-btn').addEventListener('click', guard(() => showSeeAll($('see-all-menu').hidden)))
@@ -1470,8 +1594,7 @@ function wireAngleMode() {
     const keyboardResult = !!$('solve-output').querySelector('[data-keyboard-result]')
     engine.setAngleMode(mode)
     angleModeLabel(mode)
-    solveSeq++
-    keyboardRetry = null
+    nextSolveOutput()
     for (const r of state.rows) { r.cache = null; r.key = '' }
     // Remove overlays derived in the previous mode before computing new ones.
     clearPins()
@@ -1485,6 +1608,10 @@ function wireAngleMode() {
     updateHint()
     if (!previous && !displayed) return
     state.solved = null
+    if (previous?.replayPack && !keyboardResult) {
+      solveSafely(previous)
+      return
+    }
     if (previous && !keyboardResult) {
       engine.bind(bindings())
       if (engine.angleMode === 'deg' || previous.action !== undefined || previous.curve) {
@@ -1514,8 +1641,10 @@ async function boot() {
   engine = await loadEngine()
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
-  await packs.load('core')
-  attachMathEditor($('solve-input'))
+  const core = await packs.load('core')
+  checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
+  checkGraphSyntax = createGraphSyntaxCheck(checkSyntax, source => engine.analyze(source))
+  attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax, descriptionId: 'solve-hint' })
   wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))

@@ -22,6 +22,7 @@ const jobs = [
   { name: 'keyboard-actions', args: ['check-keyboard-actions-e2e.mjs', web] },
   { name: 'math-editor', args: ['check-math-editor-e2e.mjs', web] },
   { name: 'pack-loader', args: ['check-pack-loader-e2e.mjs', web] },
+  { name: 'graph3d', args: ['check-graph3d-e2e.mjs', web] },
 ]
 
 const NL = String.fromCharCode(10)
@@ -74,7 +75,12 @@ function run(job) {
       if (finished) return
       finished = true
       children.delete(child)
-      rmSync(temp, { recursive: true, force: true })
+      try {
+        rmSync(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
+      } catch (err) {
+        if (!['ENOTEMPTY', 'EBUSY', 'EEXIST'].includes(err.code)) throw err
+        console.error('could not remove browser check temp directory ' + temp + ': ' + err.message)
+      }
       log.end(() => done({ job, ok, reason, dir, logPath, seconds: ((Date.now() - started) / 1000).toFixed(1) }))
     }
     for (const stream of [child.stdout, child.stderr]) {

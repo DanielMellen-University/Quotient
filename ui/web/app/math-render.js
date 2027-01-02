@@ -6,7 +6,8 @@
 // child carries data-index, so the caret can be placed at a gap between
 // children. Empty slots render a dashed placeholder box.
 
-import { DELIMITERS, getSlot, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, samePath } from './math-doc.js'
+import { DELIMITERS, getSlot, isEmptyRow, limitApproachSign, pathKey, postfixBaseIsAtomic, presetPostfix, samePath } from './math-doc.js'
+import { toPlainText } from './math-serialize.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -37,6 +38,7 @@ const UPRIGHT_FUNCTIONS = new Set([
 export function tokenGlyph(node) {
   if (node.kind === 'symbol' && node.value === 'deg') return '°'
   if (node.kind === 'symbol' && node.value === 'prime') return '′'
+  if (node.kind === 'symbol' && node.value === 'double-prime') return '″'
   if (GLYPHS[node.value] !== undefined && (node.kind !== 'identifier' || node.value.length > 1)) return GLYPHS[node.value]
   return node.value
 }
@@ -181,6 +183,8 @@ function renderBigop(node, path, index, caret) {
       under = '<span class="mq-limit-under">'
       if (node.variable !== undefined) under += slot(node, 'variable', path, index, caret, 'mq-limit-var')
       if (node.lower !== undefined) under += '<span class="mq-tok mq-op">→</span>' + slot(node, 'lower', path, index, caret, 'mq-limit-to')
+      const side = limitApproachSign(node)
+      if (side) under += '<sup class="mq-limit-side">' + (side === '-' ? '−' : '+') + '</sup>'
       under += '</span>'
     }
     return '<span class="mq-bigop mq-limit"><span class="mq-limit-head"><span class="mq-opname">lim</span>' + under + '</span>' +
@@ -213,10 +217,16 @@ function renderBigop(node, path, index, caret) {
 
 function renderDerivative(node, path, index, caret) {
   const d = node.kind === 'partial' ? '∂' : 'd'
-  const order = node.order !== undefined ? slot(node, 'order', path, index, caret, 'mq-order') : ''
+  // The numerator mirrors the denominator's one editable order slot.
+  // Creating a second row at the same path makes click/caret mapping ambiguous.
+  const order = node.order !== undefined ? slot(node, 'order', path, index, caret, 'mq-deriv-order') : ''
+  const mirror = node.order !== undefined
+    ? '<sup class="mq-deriv-order" aria-hidden="true">' +
+      (isEmptyRow(node.order) ? renderPlaceholder() : escapeHtml(toPlainText(node.order))) + '</sup>'
+    : ''
   const variable = node.variable !== undefined ? slot(node, 'variable', path, index, caret, 'mq-diff-var') : ''
   return '<span class="mq-deriv"><span class="mq-frac mq-deriv-frac">' +
-    '<span class="mq-slot mq-num-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + order + '</span></span>' +
+    '<span class="mq-slot mq-num-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + mirror + '</span></span>' +
     '<span class="mq-bar" aria-hidden="true"></span>' +
     '<span class="mq-slot mq-den-slot"><span class="mq-row"><span class="mq-tok mq-id">' + d + '</span>' + variable + order + '</span></span>' +
     '</span>' + slot(node, 'body', path, index, caret, 'mq-deriv-body') + '</span>'
@@ -255,6 +265,10 @@ export function renderNode(node, path = [], index = 0, caret = null) {
         '</span>'
     case 'paren': case 'bracket': case 'abs': case 'floor': case 'ceil':
       return renderDelim(node, path, index, caret)
+    case 'overline': case 'vector':
+      return '<span class="mq-accent mq-accent-' + node.type + '">' +
+        '<span class="mq-accent-line" aria-hidden="true"></span>' +
+        slot(node, 'body', path, index, caret, 'mq-accent-body') + '</span>'
     case 'logbase':
       return renderLogbase(node, path, index, caret)
     case 'matrix':

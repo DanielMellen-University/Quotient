@@ -15,12 +15,13 @@
 // the graph canvas; everything else is read from the DOM.
 //
 // Usage: node scripts/check-e2e.mjs [WEB_DIR]
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
+import { openBrowser, closeChrome } from './chrome-launcher.mjs'
+export { openBrowser } from './chrome-launcher.mjs'
 import { createServer } from 'node:http'
-import { readFile, stat, mkdtemp, rm } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, extname, resolve, dirname } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { keyboardScenarios } from './check-keyboard-panel-e2e.mjs'
 import { greekKeyboardScenarios } from './check-greek-keyboard-e2e.mjs'
@@ -101,55 +102,6 @@ export const RECORDER = `(() => {
     if (/RuntimeError|unreachable|trap|out of bounds/i.test(msg)) window.__e2eTraps.push(msg)
   })
 })()`
-
-async function launchChrome(chromeBin, attempt) {
-  let dbgPort = 0
-  const profile = await mkdtemp(join(tmpdir(), 'quotient-e2e-'))
-  const chrome = spawn(chromeBin, [
-    '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-    '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    '--user-data-dir=' + profile,
-    '--remote-debugging-port=0', '--window-size=1280,900', 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
-  let stderr = ''
-  chrome.stderr.setEncoding('utf8')
-  chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000) })
-  // DevTools startup can be slow on a loaded CI runner, so poll for up to
-  // 30 seconds and let the caller relaunch if it never answers.
-  const tries = 150
-  for (let i = 0; i < tries; i++) {
-    try {
-      if (!dbgPort) {
-        const active = await readFile(join(profile, 'DevToolsActivePort'), 'utf8')
-        dbgPort = Number(active.split(String.fromCharCode(10))[0])
-      }
-      const r = await fetch('http://127.0.0.1:' + dbgPort + '/json')
-      if (r.ok) {
-        const targets = await r.json()
-        const page = targets.find(t => t.type === 'page')
-        if (page) return { chrome, page, profile }
-      }
-    } catch {}
-    if (chrome.exitCode !== null) break
-    await sleep(200)
-  }
-  chrome.kill('SIGKILL')
-  await rm(profile, { recursive: true, force: true })
-  throw new Error('Chrome DevTools endpoint never came up (attempt ' + attempt + ')' + (stderr.trim() ? ': ' + stderr.trim() : ''))
-}
-
-export async function openBrowser(chromeBin) {
-  let last = null
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      return await launchChrome(chromeBin, attempt)
-    } catch (err) {
-      last = err
-      await sleep(500)
-    }
-  }
-  throw last
-}
 
 export class Session {
   constructor(ws) {
@@ -556,9 +508,10 @@ scenarios.push(...keyboardScenarios, ...graphRailScenarios, ...graphPointScenari
 export async function runSuite(webDirPath, chromeBin, selected = scenarios) {
   const server = await serveBundle(webDirPath)
   const baseUrl = 'http://127.0.0.1:' + server.address().port
-  const { chrome, page: target, profile } = await openBrowser(chromeBin)
+  const { chrome, page: target } = await openBrowser(chromeBin)
   const results = []
   let session = null
+  let failedSuite = true
   try {
     session = await connect(target)
     const page = new Page(session, baseUrl)
@@ -587,12 +540,12 @@ export async function runSuite(webDirPath, chromeBin, selected = scenarios) {
     const failed = results.filter(r => !r.ok).length
     const dirty = session.pageErrors.length + session.consoleErrors.length + traps.length
     console.log('e2e browser smoke: ' + (results.length - failed) + '/' + results.length + ' scenarios passed')
-    return failed === 0 && dirty === 0
+    failedSuite = failed !== 0 || dirty !== 0
+    return !failedSuite
   } finally {
     try { session?.ws.close() } catch {}
-    chrome.kill('SIGKILL')
     server.close()
-    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    await closeChrome(chrome, { failed: failedSuite })
   }
 }
 

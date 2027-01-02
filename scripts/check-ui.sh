@@ -257,6 +257,9 @@ trap - EXIT
 bash scripts/build-ui-web.sh "$out/web"
 # QT-106: native 20-curve pan/zoom p95 budget, plus the headless browser HUD
 # and pan/zoom harness when Chrome or Chromium is installed.
+if [[ -n "${CHROME_BIN:-}" ]] || [[ -x /usr/bin/google-chrome ]]; then
+  node --test tests/chrome-launcher.test.mjs
+fi
 node scripts/check-graph-perf.mjs "$out/web"
 # QT-112: headless Chrome end-to-end smoke journey against the built
 # production ui.web bundle, failing on any page error, console error, or
@@ -283,6 +286,10 @@ node "$root/scripts/check-calculus-pack.mjs" "$out/web/packs/quotient_calculus.w
 # loader, served from packs/.
 printf '%s\n' '+ node scripts/check-graph2d-pack.mjs WEB/packs/quotient_graph2d.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
 node "$root/scripts/check-graph2d-pack.mjs" "$out/web/packs/quotient_graph2d.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
+
+# QT-265: linalg pack matrix parity through the pack loader, served from packs/.
+printf '%s\n' '+ node scripts/check-linalg-pack.mjs WEB/packs/quotient_linalg.wasm QUOTIENT_ENGINE.WASM WEB/packs/quotient_core.wasm'
+node "$root/scripts/check-linalg-pack.mjs" "$out/web/packs/quotient_linalg.wasm" "$engine_wasm" "$out/web/packs/quotient_core.wasm"
 # QT-124: report the shipped packs, first-paint download, and whole web bundle.
 printf '%s\n' '+ node scripts/size-report.mjs --web WEB QUOTIENT_ENGINE.WASM'
 node "$root/scripts/size-report.mjs" --web "$out/web" "$engine_wasm"
