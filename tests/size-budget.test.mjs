@@ -182,7 +182,7 @@ test("reports each pack and counts only first-paint downloads", (t) => {
   const f = fixture(t);
   const standalone = join(f.engine, "quotient_engine.wasm");
   const first = gzipTotal(f.web, initialFiles);
-  const whole = first + gzipTotal(f.web, ["lazy.js", "packs/quotient_algebra.wasm", "packs/quotient_calculus.wasm", "packs/quotient_graph2d.wasm", "packs/quotient_linalg.wasm"]);
+  const whole = first + gzipTotal(f.web, ["lazy.js", "packs/quotient_algebra.wasm", "packs/quotient_calculus.wasm", "packs/quotient_graph2d.wasm", "packs/quotient_linalg.wasm", "packs/quotient_rewrite.wasm"]);
   f.budgets.download.first_paint.gzip = first;
   f.budgets.download.web_bundle.gzip = whole;
   f.save();
