@@ -1,0 +1,330 @@
+namespace quotient_rewrite.wire_v2
+
+/// Wire protocol v2 for the rewrite pack (QT-133, docs/V2_ARCHITECTURE.md
+/// sections 14 and 15). Version 1 requests are left to the v1 handler.
+pub const PROTOCOL_V2: u64 = 2u64
+
+/// A v2 failure before or during an operation.
+pub struct V2Error {
+    pub code: str,
+    pub kind: str,
+    pub message: str,
+    pub start: u64,
+    pub end: u64,
+    pub slot: Option<str>,
+}
+
+pub fn v2_error(code: str, message: str) -> V2Error {
+    V2Error { code: code.clone(), kind: "", message: message.clone(), start: 0u64, end: 0u64, slot: .None }
+}
+
+fn quoted(value: str) -> str { quotient_engine.json.quoted(value) }
+
+/// Render a v2 failure envelope. The error keeps the v1 fields and adds
+/// span, slot, pack, and retryable.
+pub fn failure(id: Option<str>, error: V2Error) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":2,\"id\":")
+    if id is .Some(value) { quotient_engine.json.write_string(mut out, value) } else { out.push_str("null") }
+    out.push_str(",\"ok\":false,\"result\":null,\"steps\":[],\"error\":{\"code\":")
+    quotient_engine.json.write_string(mut out, error.code)
+    out.push_str(",\"kind\":")
+    quotient_engine.json.write_string(mut out, error.kind)
+    out.push_str(",\"message\":")
+    quotient_engine.json.write_string(mut out, error.message)
+    out.push_str(",\"start\":")
+    out.push_u64(error.start)
+    out.push_str(",\"end\":")
+    out.push_u64(error.end)
+    out.push_str(",\"span\":{\"start\":")
+    out.push_u64(error.start)
+    out.push_str(",\"end\":")
+    out.push_u64(error.end)
+    out.push_str("},\"slot\":")
+    if error.slot is .Some(slot) { quotient_engine.json.write_string(mut out, slot) } else { out.push_str("null") }
+    out.push_str(",\"pack\":\"rewrite\",\"retryable\":false}}")
+    std.bytes.Bytes.into_str(move out) ?? "{}"
+}
+
+/// Render a v2 success envelope around a typed result and step records.
+pub fn success(id: Option<str>, result: str, steps: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":2,\"id\":")
+    if id is .Some(value) { quotient_engine.json.write_string(mut out, value) } else { out.push_str("null") }
+    out.push_str(",\"ok\":true,\"result\":")
+    out.push_str(result)
+    out.push_str(",\"steps\":")
+    out.push_str(steps)
+    out.push_str(",\"error\":null}")
+    std.bytes.Bytes.into_str(move out) ?? quotient_rewrite.wire.fail_req("OUTPUT_LIMIT", "Response could not be rendered")
+}
+
+/// True when the request is a JSON object whose v member is the integer 2.
+fn is_v2(value: quotient_engine.json_value.Json) -> bool {
+    if quotient_engine.json_value.member(value, "v") is .Some(v) {
+        if v is .Num(text) { return text == "2" }
+    }
+    false
+}
+
+fn members_of(value: quotient_engine.json_value.Json) -> Vec<quotient_engine.json_value.Member> {
+    match value {
+        .Obj(members) => members.clone(),
+        _ => [],
+    }
+}
+
+fn handle_v2(root: quotient_engine.json_value.Json) -> str {
+    let id: Option<str> = .None
+    let op: Option<str> = .None
+    let input: Option<quotient_engine.json_value.Json> = .None
+    let options: Option<quotient_engine.json_value.Json> = .None
+    let args: Option<quotient_engine.json_value.Json> = .None
+    for m in members_of(root) {
+        if m.key == "v" {
+        } else if m.key == "id" {
+            if m.value is .Str(text) { id = .Some(text.clone()) }
+            else { return failure(id, v2_error("INVALID_REQUEST", "Envelope id must be a string")) }
+        } else if m.key == "op" {
+            if m.value is .Str(text) { op = .Some(text.clone()) }
+            else { return failure(id, v2_error("INVALID_REQUEST", "Envelope op must be a string")) }
+        } else if m.key == "input" {
+            input = .Some(m.value.clone())
+        } else if m.key == "options" {
+            options = .Some(m.value.clone())
+        } else if m.key == "args" {
+            args = .Some(m.value.clone())
+        } else {
+            return failure(id, v2_error("INVALID_REQUEST", "Unknown envelope key"))
+        }
+    }
+    let .Some(op_name) = op else { return failure(id, v2_error("INVALID_REQUEST", "Envelope requires op")) }
+    if options is .Some(_) && args is .Some(_) {
+        return failure(id, v2_error("INVALID_REQUEST", "Use options or args, not both"))
+    }
+    let settings = if options is .Some(_) { options } else { args }
+    if settings is .Some(value) {
+        if !(value is .Obj(_)) { return failure(id, v2_error("INVALID_REQUEST", "Envelope options must be an object")) }
+    }
+    let .Some(input_value) = input else { return failure(id, v2_error("INVALID_REQUEST", "Envelope requires input")) }
+    let source = match read_input(input_value) {
+        .Ok(text) => text,
+        .Err(error) => return failure(id, error),
+    }
+    if settings is .Some(value) {
+        if quotient_engine.json_value.member(value, "angleMode") is .Some(mode) {
+            let name = text_angle(mode)
+            if name != "rad" && name != "deg" {
+                return failure(id, v2_error("INVALID_REQUEST", "angleMode must be rad or deg"))
+            }
+            let mapped = rewrite_operation(op_name) ?? ""
+            if mapped != "evaluate" && mapped != "eval_batch" {
+                return failure(id, v2_error("UNSUPPORTED_ANGLE_MODE", "The selected angle mode is not supported for this operation"))
+            }
+            return run_operation_selected(id, op_name, source, name)
+        }
+    }
+    run_operation(id, op_name, source)
+}
+
+fn text_angle(value: quotient_engine.json_value.Json) -> str {
+    if value is .Str(text) { return text.clone() }
+    ""
+}
+
+
+/// Read the math source from a v2 input: a string, or an object with
+/// exactly one of source or tree.
+fn read_input(input: quotient_engine.json_value.Json) -> Result<str, V2Error> {
+    match input {
+        .Str(text) => .Ok(text.clone()),
+        .Obj(_) => {
+            let source = quotient_engine.json_value.member(input, "source")
+            let tree = quotient_engine.json_value.member(input, "tree")
+            for m in members_of(input) {
+                if m.key != "source" && m.key != "tree" {
+                    return .Err(v2_error("INVALID_REQUEST", "Unknown input key"))
+                }
+            }
+            if source is .Some(_) && tree is .Some(_) {
+                return .Err(v2_error("INVALID_REQUEST", "Input holds source or tree, not both"))
+            }
+            if source is .Some(value) {
+                if value is .Str(text) { return .Ok(text.clone()) }
+                return .Err(v2_error("INVALID_REQUEST", "Input source must be a string"))
+            }
+            if tree is .Some(_) {
+                return .Err(v2_error("INVALID_REQUEST", "Structured tree input is not supported by the rewrite pack"))
+            }
+            .Err(v2_error("INVALID_REQUEST", "Input requires source or tree"))
+        },
+        _ => .Err(v2_error("INVALID_REQUEST", "Envelope input must be a string or an object")),
+    }
+}
+
+/// Map a v2 operation id to the v1 operation that answers it in the rewrite pack.
+pub fn rewrite_operation(op: str) -> Option<str> {
+    if op == "version" || op == "rewrite.version" { return .Some("version") }
+    if op == "matrix" || op == "rewrite.matrix" || op == "core.matrix" { return .Some("matrix") }
+    .None
+}
+
+fn v1_request(op: str, input: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"v\":1,\"op\":")
+    out.push_str(quoted(op))
+    out.push_str(",\"input\":")
+    out.push_str(quoted(input))
+    out.push_byte(125u8)
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Give a v1 result its v2 kind tag. Parse and format return expression,
+/// or matrix when the input is a single matrix literal. Version, classify,
+/// and record_steps return text.
+fn typed_result(op: str, source: str, result: str) -> str {
+    if op == "parse" || op == "format" {
+        if let_matrix(source) is .Some(matrix) { return matrix }
+        return quotient_rewrite.results.tag("expression", result)
+    }
+    if op == "matrix" {
+        let parsed = quotient_engine.json_value.parse(result)
+        if parsed is .Ok(value) {
+            let text = text_member(value, "text")
+            if let_matrix(text) is .Some(matrix) { return matrix }
+        }
+        return quotient_rewrite.results.tag("expression", result)
+    }
+    if op == "classify" {
+        // The v1 classify result uses kind for the graph shape; keep it as shape.
+        let renamed = rename_kind_to_shape(result)
+        return quotient_rewrite.results.tag("text", renamed)
+    }
+    quotient_rewrite.results.tag("text", result)
+}
+
+fn rename_kind_to_shape(result: str) -> str {
+    let prefix = "{\"kind\":"
+    if result.starts_with(prefix) {
+        let rest = std.text.get_view(result, prefix.len(), result.len()) ?? ""
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"shape\":")
+        out.push_str(rest)
+        return std.bytes.Bytes.into_str(move out) ?? result.clone()
+    }
+    result.clone()
+}
+
+fn let_matrix(source: str) -> Option<str> {
+    if quotient_engine.api.parse(source) is .Ok(doc) {
+        if doc.statements.len() == 1u64 && doc.statements[0].restrictions.is_empty() {
+            return quotient_rewrite.results.matrix_of(doc.statements[0].expression)
+        }
+    }
+    .None
+}
+
+fn run_operation(id: Option<str>, op: str, source: str) -> str {
+    run_operation_selected(id, op, source, "")
+}
+
+fn run_operation_selected(id: Option<str>, op: str, source: str, selected: str) -> str {
+    let .Some(v1_op) = rewrite_operation(op) else {
+        return failure(id, v2_error("UNKNOWN_OP", "Unknown operation"))
+    }
+    let response = if selected.is_empty() {
+        quotient_rewrite.wire.dispatch_v1(v1_op, source)
+    } else {
+        let evaluated = quotient_engine.evaluate_wire.handle_selected(source, v1_op == "eval_batch", selected)
+        if evaluated.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+            quotient_rewrite.wire.fail_req("OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")
+        } else { evaluated }
+    }
+    let typed_source = source
+    let parsed = match quotient_engine.json_value.parse(response) {
+        .Ok(value) => value,
+        .Err(_) => return failure(id, v2_error("FORMAT_ERROR", "Response could not be rendered")),
+    }
+    let ok = quotient_engine.json_value.member(parsed, "ok")
+    if ok is .Some(.Bool(true)) {
+        let result = quotient_engine.json_value.member(parsed, "result") ?? .Null
+        let steps = quotient_engine.json_value.member(parsed, "steps") ?? .Arr([])
+        return success(id, typed_result(v1_op, typed_source, render(result)), render(steps))
+    }
+    let error = quotient_engine.json_value.member(parsed, "error") ?? .Null
+    let failure_error = v2_error(text_member(error, "code"), text_member(error, "message"))
+    failure_error.kind = text_member(error, "kind")
+    failure_error.start = int_member(error, "start")
+    failure_error.end = int_member(error, "end")
+    failure(id, failure_error)
+}
+
+fn text_member(value: quotient_engine.json_value.Json, key: str) -> str {
+    if quotient_engine.json_value.member(value, key) is .Some(.Str(text)) { return text }
+    ""
+}
+
+fn int_member(value: quotient_engine.json_value.Json, key: str) -> u64 {
+    if quotient_engine.json_value.member(value, key) is .Some(.Num(text)) {
+        return std.num.parse_u64(text) ?? 0u64
+    }
+    0u64
+}
+
+/// Serialize a parsed JSON value back to compact JSON.
+pub fn render(value: quotient_engine.json_value.Json) -> str {
+    let out = std.bytes.Bytes.new()
+    write_value(mut out, value)
+    std.bytes.Bytes.into_str(move out) ?? "null"
+}
+
+fn write_value(mut out: std.bytes.Bytes, value: quotient_engine.json_value.Json) {
+    match value {
+        .Null => out.push_str("null"),
+        .Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
+        .Num(text) => out.push_str(text),
+        .Str(text) => quotient_engine.json.write_string(mut out, text),
+        .Arr(items) => {
+            out.push_byte(91u8)
+            let first = true
+            for item in items {
+                if !first { out.push_byte(44u8) }
+                first = false
+                write_value(mut out, item)
+            }
+            out.push_byte(93u8)
+        },
+        .Obj(members) => {
+            out.push_byte(123u8)
+            let first = true
+            for m in members {
+                if !first { out.push_byte(44u8) }
+                first = false
+                quotient_engine.json.write_string(mut out, m.key)
+                out.push_byte(58u8)
+                write_value(mut out, m.value)
+            }
+            out.push_byte(125u8)
+        },
+    }
+}
+
+/// Return the v2 response when the request is a v2 request, or none when
+/// the v1 handler should answer it. Requests over the size limit and
+/// invalid UTF-8 stay with the v1 handler so their errors are unchanged.
+pub fn try_handle(request: [u8]) -> Option<str> {
+    if request.len() > quotient_engine.api.MAX_REQUEST_BYTES { return .None }
+    if !std.bytes.is_valid_utf8(request) { return .None }
+    let source = std.text.from_utf8_slice(request) ?? return .None
+    let root = match quotient_engine.json_value.parse(source) {
+        .Ok(value) => value,
+        .Err(_) => return .None,
+    }
+    if !is_v2(root) { return .None }
+    let response = handle_v2(root)
+    if response.len() > quotient_engine.api.MAX_RESPONSE_BYTES {
+        return .Some(failure(.None, v2_error("OUTPUT_LIMIT", "Response exceeds the 262144 byte limit")))
+    }
+    .Some(response)
+}
+
