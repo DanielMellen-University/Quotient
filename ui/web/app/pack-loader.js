@@ -9,6 +9,7 @@ export const PACKS = Object.freeze({
   algebra: Object.freeze({ id: 'algebra', file: 'quotient_algebra.wasm', label: 'algebra', domain: true }),
   calculus: Object.freeze({ id: 'calculus', file: 'quotient_calculus.wasm', label: 'calculus', domain: true }),
   linalg: Object.freeze({ id: 'linalg', file: 'quotient_linalg.wasm', label: 'linear algebra', domain: true }),
+  rewrite: Object.freeze({ id: 'rewrite', file: 'quotient_rewrite.wasm', label: 'rewrite', domain: true }),
   discrete: Object.freeze({ id: 'discrete', file: 'quotient_discrete.wasm', label: 'discrete math and statistics', domain: true }),
   graph2d: Object.freeze({ id: 'graph2d', file: 'quotient_graph2d.wasm', label: 'graph analysis', domain: true }),
   graph3d: Object.freeze({ id: 'graph3d', file: 'quotient_graph3d.wasm', label: '3D graphing', domain: true }),
@@ -18,7 +19,7 @@ export const PACKS = Object.freeze({
 // are split out and load on the first solve of their kind, and the graph
 // analysis pack loads on the first graph plot; other domain packs join the
 // list when they are split out.
-export const SHIPPED = Object.freeze(['core', 'algebra', 'calculus', 'graph2d', 'linalg'])
+export const SHIPPED = Object.freeze(['core', 'algebra', 'calculus', 'graph2d', 'linalg', 'rewrite'])
 
 export const DOMAIN_PACKS = Object.freeze(Object.values(PACKS).filter(p => p.domain).map(p => p.id))
 
@@ -109,7 +110,7 @@ export function wrapPack(id, exports) {
       return typeof exports.quotient_version === 'function' ? exports.quotient_version() : null
     },
     call(request) {
-      if (id === 'algebra' || id === 'calculus' || id === 'graph2d' || id === 'linalg') return callDomainPack(id, exports, request)
+      if (id === 'algebra' || id === 'calculus' || id === 'graph2d' || id === 'linalg' || id === 'rewrite') return callDomainPack(id, exports, request)
       const bytes = encoder.encode(typeof request === 'string' ? request : JSON.stringify(request))
       const size = Math.max(1, bytes.length)
       const ptr = exports.blood_alloc(size, 1) >>> 0
@@ -242,6 +243,7 @@ export function createPackLoader(options = {}) {
 export function packForSolve(text, action = 0) {
   const t = String(text || '').toLowerCase()
   if (/\b(diff|derivative|ddx|int|integrate|integral|limit|series|taylor|ode|dsolve)\s*\(/.test(t)) return 'calculus'
+  if (/\b(scientific|exponents|exponent_rules|to_radical|fractional)\s*\(/.test(t)) return 'rewrite'
   if (/\b(det|inv|inverse|transpose|eigen\w*|rref|rank|matrix)\s*\(/.test(t) || /^\s*\[\s*\[/.test(t)) return 'linalg'
   if (/\b(mean|median|variance|stdev|stddev|regress\w*|prob|probability|gcd|lcm|isprime|factorint|truth\s*table)\s*\(/.test(t)) return 'discrete'
   return 'algebra'
