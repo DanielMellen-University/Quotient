@@ -3,7 +3,7 @@ import './keyboard-panel.test.mjs'
 import './graph-rail.test.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { tidy, mathHtml, proseHtml, describeStep } from '../ui/web/app/mathfmt.js'
+import { tidy, mathHtml, proseHtml, describeStep, graphRowBadgesHtml } from '../ui/web/app/mathfmt.js'
 import { gridStep, fmt, GraphView, PALETTE, curveColor } from '../ui/web/app/graph.js'
 import { getOperation } from '../ui/web/app/operation-registry.js'
 import { algebraPackInput, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from '../ui/web/app/solve.js'
@@ -17,6 +17,18 @@ test('mathHtml escapes markup and raises powers', () => {
   assert.ok(mathHtml('x^2').includes('<sup>2</sup>'))
   assert.ok(!mathHtml('<img src=x>').includes('<img'))
   assert.ok(mathHtml('2 * x').includes('2<i>x</i>'))
+})
+
+test('graph badges keep plot classification distinct from live syntax intent', () => {
+  assert.equal(graphRowBadgesHtml('polar', 'Equation'),
+    '<span class="tag">polar</span><span class="validation-intent">Detected: Equation</span>')
+  assert.equal(graphRowBadgesHtml('implicit', null), '<span class="tag">implicit</span>')
+  assert.equal(graphRowBadgesHtml('explicit', 'Equation'),
+    '<span class="validation-intent">Detected: Equation</span>')
+  assert.equal(graphRowBadgesHtml(null, 'Matrix'),
+    '<span class="validation-intent">Detected: Matrix</span>')
+  assert.equal(graphRowBadgesHtml('<kind>', '<intent>'),
+    '<span class="tag">&lt;kind&gt;</span><span class="validation-intent">Detected: &lt;intent&gt;</span>')
 })
 
 test('proseHtml leaves words alone and typesets formulas', () => {

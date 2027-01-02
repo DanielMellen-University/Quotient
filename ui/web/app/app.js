@@ -1,12 +1,12 @@
 // Quotient web app: Solve, Graph, and Split-Screen over the engine bridge.
 import { loadEngine } from './engine.js'
 import { GraphView, curveColor, fmt } from './graph.js'
-import { esc, mathHtml, tidy } from './mathfmt.js'
+import { esc, graphRowBadgesHtml, mathHtml, tidy } from './mathfmt.js'
 import { ACTIONS, EXAMPLES, algebraPackInput, emptyHtml, matrixPackAnswer, namedPackAnswer, namedPackInput, packAnswer, packAnswerUsesRadianTrig, resultHtml, withAlgebraSolveDetails, withSolveDetails } from './solve.js'
 import { PACKS, createPackLoader, packForSolve, packsFromQuery } from './pack-loader.js'
 import { getOperation, operationForChip, packForOperation, validateOperationInputs } from './operation-registry.js'
 import { paletteHtml, seeAllHtml } from './operations-ui.js'
-import { attachMathEditor, attachRowEditors, mathEditorFor } from './math-editor.js'
+import { attachMathEditor, attachRowEditors, createCoreSyntaxCheck, createGraphSyntaxCheck, mathEditorFor } from './math-editor.js'
 import { mountMathKeyboard, savedAngleMode, chooseAngleMode, keyboardInput } from './keyboard-panel.js'
 import { mountKeyboardActions } from './keyboard-actions.js'
 import { appendGraphRow, GRAPH_ITEM_TYPES, GRAPH_NOTE_LIMIT, graphNoteHtml, graphItemForKey, graphItemType, graphMenuIndex, graphDropTarget, graphFolderOf, graphFolderMembers, graphRowInRail, graphRowShown, graphRailScrollStep, graphKeyboardTarget, isGraphExpression, placeGraphItem, removeGraphItem, toggleGraphRow, visibilityLabel } from './graph-rail.js'
@@ -27,6 +27,7 @@ const state = {
   rows: [], nextId: 1, nextNumber: 1, sliders: {}, active: 0, trace: true,
 }
 let engine
+let checkSyntax, checkGraphSyntax
 const packs = createPackLoader()
 let solveSeq = 0
 let pendingSolve = null
@@ -272,14 +273,27 @@ function renderActions() {
   $('action-chips').innerHTML = ACTIONS.map((a, i) => '<button type="button" class="chip" data-i="' + i + '" aria-pressed="' + (i === state.action) + '">' + a + '</button>').join('')
 }
 
-function updateHint() {
-  const text = $('solve-input').value
-  const a = engine.hint(text)
+function syntaxStatusText(result, empty = 'Enter an expression') {
+  if (result.kind === 'empty') return empty
+  if (result.kind === 'incomplete') return 'Fill the empty math slots.'
+  if (result.kind === 'invalid') return result.message
+  if (result.kind === 'unavailable') return result.message || 'Live syntax check unavailable.'
+  if (result.kind === 'valid') return 'Detected: ' + result.intent
+  return ''
+}
+
+function renderSolveSyntax(result) {
   const hint = $('solve-hint')
-  const bad = a.state === 'invalid'
+  const bad = result.kind === 'invalid'
   $('solve-form').classList.toggle('invalid', bad)
   hint.classList.toggle('error', bad)
-  hint.innerHTML = a.state === 'valid' ? mathHtml(a.hint) : esc(a.hint)
+  hint.dataset.validation = result.kind
+  hint.textContent = syntaxStatusText(result)
+}
+
+// The action bar still uses its existing applicability checks. Live syntax
+// is driven by editor snapshots, not by action, angle, or Solve state.
+function updateHint() {
   queueMicrotask(() => keyboardActions?.refresh())
 }
 
@@ -456,12 +470,14 @@ function graphItemBody(r) {
     '" rows="2" placeholder="Inline math: \\(x^2\\)">\n' + esc(r.source) + '</textarea>')
   return '<div><input class="row-input" type="text" aria-label="Math input ' + r.number +
     '" spellcheck="false" autocapitalize="off" placeholder="y = x^2" value="' + esc(r.source) +
-    '"><div class="row-sub"></div></div>'
+    '"><div class="row-sub" id="row-hint-' + r.id + '" aria-live="polite">' +
+    '<div class="row-validation"><span></span></div><div class="row-plot"></div></div></div>'
 }
 
 function renderRows() {
   cancelRailDrag()
   keyboardMoveId = null
+  for (const field of $('rows').querySelectorAll('.row-input')) mathEditorFor(field)?.disableSyntaxValidation()
   $('rows').innerHTML = state.rows.map(r =>
     '<div role="listitem" class="row' + (r.id === state.active ? ' active' : '') + '" data-id="' + r.id +
     '" data-type="' + r.type + '" data-number="' + r.number + '" data-color="' + r.color +
@@ -475,14 +491,48 @@ function renderRows() {
     '" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight" aria-pressed="false" title="Drag, or use Alt + arrows to move in, out, up or down">' + REORDER + '</button>' +
     '<button type="button" class="icon-only del" aria-label="Delete ' + graphItemType(r.type).label.toLowerCase() +
     ' ' + r.number + '" title="Delete">' + CROSS + '</button></div></div>').join('')
-  for (const r of state.rows) renderSub(r)
-  attachRowEditors($('rows'))
+  for (const editor of attachRowEditors($('rows'))) {
+    const id = Number(editor.input.closest('.row').dataset.id)
+    const item = state.rows.find(row => row.id === id && isGraphExpression(row))
+    if (!item) continue
+    editor.enableSyntaxValidation({
+      check: checkGraphSyntax, descriptionId: 'row-hint-' + id,
+      report: () => {
+        if (rowEl(item)?.querySelector('.row-input') === editor.input) renderRowSyntax(item)
+      },
+    })
+    renderSub(item)
+  }
   refreshFolderRail()
   renderSliders()
   renderLegend()
 }
 
 function rowEl(r) { return $('rows').querySelector('.row[data-id="' + r.id + '"]') }
+
+function renderRowSyntax(r) {
+  const el = rowEl(r)
+  const sub = el?.querySelector('.row-sub')
+  if (!sub) return
+  const result = mathEditorFor(el.querySelector('.row-input'))?.syntaxResult
+  const syntax = result?.source === r.source ? result : null
+  const status = sub.querySelector('.row-validation > span')
+  const plot = sub.querySelector('.row-plot')
+  const kind = syntax?.kind || 'pending'
+  const intent = kind === 'valid' && syntax.intent
+  const message = intent || kind !== 'valid' && kind !== 'pending'
+    ? syntaxStatusText(syntax, 'Enter an equation') : ''
+  const className = kind === 'invalid' ? 'err' : intent ? 'validation-intent' : ''
+  if (sub.dataset.validation !== kind) sub.dataset.validation = kind
+  if (status.className !== className) status.className = className
+  if (status.textContent !== message) {
+    status.textContent = message
+    status.title = message
+  }
+  // A debounced result must not move the Graph keyboard while the user
+  // reaches for it. Hide conflicting plot hints without collapsing the slot.
+  plot.inert = kind === 'invalid' || kind === 'incomplete'
+}
 
 function refreshFolderRail() {
   let focusFolder
@@ -519,19 +569,20 @@ function refreshFolderRail() {
 
 function renderSub(r) {
   if (!isGraphExpression(r)) return
-  const el = rowEl(r)
-  if (!el) return
+  const plot = rowEl(r)?.querySelector('.row-plot')
+  if (!plot) return
   const a = engine.analyze(r.source)
-  const sub = el.querySelector('.row-sub')
-  if (a.state === 'empty') { sub.innerHTML = '<span>Enter an equation</span>'; return }
-  if (a.state === 'invalid') { sub.innerHTML = '<span class="err">' + esc(a.hint) + '</span>'; return }
-  const bound = bindings()
-  const missing = a.params.filter(p => !(p in bound))
-  let html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint)
-  if (a.kind && a.kind !== 'explicit') html += '<span class="tag">' + esc(a.kind) + '</span>'
-  for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
-  if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
-  sub.innerHTML = html
+  let html = ''
+  if (a.state === 'invalid') html = '<span>' + esc(a.hint) + '</span>'
+  if (a.state === 'valid') {
+    const bound = bindings()
+    const missing = a.params.filter(p => !(p in bound))
+    html = mathHtml(r.label && r.label.startsWith("y'") ? r.label : a.hint) + graphRowBadgesHtml(a.kind)
+    for (const p of missing) html += '<button type="button" class="offer" data-param="' + esc(p) + '">Add slider: ' + esc(p) + '</button>'
+    if (!missing.length && r.cache && !r.cache.ok && a.kind !== 'slider') html += '<span class="err">Nothing to plot here</span>'
+  }
+  if (plot.innerHTML !== html) plot.innerHTML = html
+  renderRowSyntax(r)
 }
 
 function renderLegend() {
@@ -1151,6 +1202,8 @@ function wireRail() {
       renderLegend()
     } else if (b.classList.contains('del')) {
       const removedEl = rowEl(r)
+      // In-place removal does not run renderRows' validator cleanup.
+      mathEditorFor(removedEl?.querySelector('.row-input'))?.disableSyntaxValidation()
       cancelRailDrag()
       setKeyboardMove(null)
       const removedAt = removeGraphItem(state.rows, r.id)
@@ -1443,8 +1496,10 @@ async function boot() {
   engine = await loadEngine()
   for (const id of packsFromQuery(location.search)) packs.setAvailable(id, true)
   globalThis.__quotientPacks = packs
-  await packs.load('core')
-  attachMathEditor($('solve-input'))
+  const core = await packs.load('core')
+  checkSyntax = createCoreSyntaxCheck(core.status === 'ready' ? core.instance : null)
+  checkGraphSyntax = createGraphSyntaxCheck(checkSyntax, source => engine.analyze(source))
+  attachMathEditor($('solve-input')).enableSyntaxValidation({ check: checkSyntax, report: renderSolveSyntax, descriptionId: 'solve-hint' })
   wireAngleMode()
   mountMathKeyboard($('solve-keyboard'))
   mountMathKeyboard($('graph-keyboard'))

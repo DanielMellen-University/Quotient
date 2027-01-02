@@ -4,6 +4,14 @@
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 export { esc }
 
+// A plot classification and a parser-confirmed intent describe different
+// things. Reserve the existing graph tag for the plot classification.
+export function graphRowBadgesHtml(kind, intent) {
+  const plot = kind && kind !== 'explicit' ? '<span class="tag">' + esc(kind) + '</span>' : ''
+  const syntax = intent ? '<span class="validation-intent">Detected: ' + esc(intent) + '</span>' : ''
+  return plot + syntax
+}
+
 // Rewrites "x^2 + -(5 * x) + 6" as "x^2 - 5 * x + 6" without changing its value.
 export function tidy(text) {
   let s = String(text)
