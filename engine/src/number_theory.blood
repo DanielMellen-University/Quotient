@@ -1,0 +1,418 @@
+namespace quotient_engine.number_theory
+
+pub enum NumberError { Parse, Statement, NotInteger, Zero, BadModulus, NoInverse, BadBase, BadDigit, Limit }
+
+pub struct NumberResult {
+    pub text: str,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv fn join(parts: Vec<str>) -> str { quotient_engine.shared.join_parts(parts) }
+
+priv fn snap(text: str) -> quotient_engine.steps.Snapshot { quotient_engine.steps.snapshot(text, text) }
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: str, after: str) {
+    let _ = try { log.push(rule, snap(before), snap(after))? } catch { _ => false }
+}
+
+priv fn abs_i64(n: i64) -> i64 { if n < 0 { -n } else { n } }
+
+priv fn show_i(n: i64) -> str { std.text.show(n) }
+
+priv fn child(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { NumberError } {
+    try { quotient_engine.ast.boxed_child(b)? } catch { _ => fail .Limit }
+}
+
+priv fn as_int(expr: quotient_engine.ast.Expr) -> Option<i64> {
+    if expr is .Num(r) {
+        let text = quotient_engine.rational.Rational.to_str(r)
+        if text.contains("/") { return .None }
+        try { return .Some(std.num.parse_i64(text)?) } catch { _ => return .None }
+    }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return .None }
+        let .Some(v) = as_int(c) else { return .None }
+        return .Some(-v)
+    }
+    .None
+}
+
+priv fn gcd2(a: i64, b: i64) -> i64 {
+    let x = abs_i64(a)
+    let y = abs_i64(b)
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+priv fn divisors(n: i64) -> Vec<i64> {
+    let value = abs_i64(n)
+    let out: Vec<i64> = []
+    let d = 1
+    while d <= value {
+        if value % d == 0 { out.push(d) }
+        d += 1
+    }
+    out
+}
+
+priv fn list_text(values: Vec<i64>) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    for v in values {
+        if i > 0u64 { out.push_str(", ") }
+        out.push_str(show_i(v))
+        i += 1u64
+    }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// All divisors, including the negative ones, smallest first.
+priv fn signed_divisors(n: i64) -> Vec<i64> {
+    let pos = divisors(n)
+    let out: Vec<i64> = []
+    let i = pos.len()
+    while i > 0u64 { out.push(-pos[i - 1u64]); i -= 1u64 }
+    for d in pos { out.push(d) }
+    out
+}
+
+priv fn factors_text(n: i64, mut log: quotient_engine.steps.StepLog) -> str fails { NumberError } {
+    if n == 0 { fail .Zero }
+    let all = signed_divisors(n)
+    let even: Vec<i64> = []
+    let odd: Vec<i64> = []
+    let positive: Vec<i64> = []
+    let negative: Vec<i64> = []
+    for d in all {
+        if d % 2 == 0 { even.push(d) } else { odd.push(d) }
+        if d > 0 { positive.push(d) } else { negative.push(d) }
+    }
+    let biggest = abs_i64(n)
+    record(mut log, .Factor, join(["factors of ", show_i(n)]), list_text(all))
+    record(mut log, .Simplify, "even and odd factors", join(["even: ", list_text(even), "; odd: ", list_text(odd)]))
+    record(mut log, .Simplify, "positive and negative factors", join(["positive: ", list_text(positive), "; negative: ", list_text(negative)]))
+    record(mut log, .Evaluate, "biggest factor", show_i(biggest))
+    join([list_text(all), " (biggest ", show_i(biggest), ")"])
+}
+
+priv fn prime_factors(n: i64) -> Vec<i64> {
+    let value = abs_i64(n)
+    let out: Vec<i64> = []
+    let d = 2
+    while d * d <= value {
+        while value % d == 0 {
+            out.push(d)
+            value = value / d
+        }
+        d += 1
+    }
+    if value > 1 { out.push(value) }
+    out
+}
+
+priv fn product_text(factors: Vec<i64>, negative: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if negative { out.push_str("-1 * ") }
+    let counts: Vec<i64> = []
+    let primes: Vec<i64> = []
+    for f in factors {
+        if primes.len() > 0u64 && primes[primes.len() - 1u64] == f {
+            counts[counts.len() - 1u64] = counts[counts.len() - 1u64] + 1
+        } else {
+            primes.push(f)
+            counts.push(1)
+        }
+    }
+    let i = 0u64
+    for p in primes {
+        if i > 0u64 { out.push_str(" * ") }
+        out.push_str(show_i(p))
+        if counts[i] > 1 { out.push_str("^"); out.push_str(show_i(counts[i])) }
+        i += 1u64
+    }
+    if primes.len() == 0u64 { out.push_str("1") }
+    std.bytes.Bytes.into_str(move out) ?? ""
+}
+
+/// Prime factorization, showing a factor tree that splits off one prime at a time.
+priv fn factor_text(n: i64, mut log: quotient_engine.steps.StepLog) -> str fails { NumberError } {
+    if n == 0 { fail .Zero }
+    let primes = prime_factors(n)
+    let negative = n < 0
+    let rest = abs_i64(n)
+    let taken: Vec<i64> = []
+    let before = show_i(n)
+    for p in primes {
+        taken.push(p)
+        rest = rest / p
+        let after = product_text(taken, negative)
+        if rest > 1 { after = join([after, " * ", show_i(rest)]) }
+        record(mut log, .Factor, before, after)
+        before = after
+    }
+    let text = product_text(primes, negative)
+    if primes.len() == 0u64 { record(mut log, .Factor, show_i(n), text.clone()) }
+    text
+}
+
+priv fn gcd_text(values: Vec<i64>, mut log: quotient_engine.steps.StepLog) -> str fails { NumberError } {
+    if values.len() < 2u64 { fail .Statement }
+    let g = abs_i64(values[0u64])
+    for i in 1u64..values.len() {
+        let b = abs_i64(values[i])
+        let a = g
+        while b != 0 {
+            let r = a % b
+            record(mut log, .Evaluate, join([show_i(a), " = ", show_i(a / b), " * ", show_i(b), " + ", show_i(r)]), join(["gcd(", show_i(a), ", ", show_i(b), ")"]))
+            a = b
+            b = r
+        }
+        g = a
+    }
+    show_i(g)
+}
+
+priv fn lcm_text(values: Vec<i64>, mut log: quotient_engine.steps.StepLog) -> str fails { NumberError } {
+    if values.len() < 2u64 { fail .Statement }
+    let l = abs_i64(values[0u64])
+    for i in 1u64..values.len() {
+        let b = abs_i64(values[i])
+        if l == 0 || b == 0 { l = 0 } else {
+            let g = gcd2(l, b)
+            let next = (l / g) * b
+            record(mut log, .Evaluate, join(["lcm(", show_i(l), ", ", show_i(b), ") = ", show_i(l), " * ", show_i(b), " / ", show_i(g)]), show_i(next))
+            l = next
+        }
+    }
+    show_i(l)
+}
+
+priv fn mod_norm(a: i64, m: i64) -> i64 {
+    let r = a % m
+    if r < 0 { r + abs_i64(m) } else { r }
+}
+
+/// Modular inverse by the extended Euclidean algorithm, recording each division.
+priv fn mod_inverse(a: i64, m: i64, mut log: quotient_engine.steps.StepLog) -> i64 fails { NumberError } {
+    let modulus = abs_i64(m)
+    if modulus == 0 { fail .BadModulus }
+    let t = 0
+    let new_t = 1
+    let r = modulus
+    let new_r = mod_norm(a, modulus)
+    while new_r != 0 {
+        let q = r / new_r
+        record(mut log, .Evaluate, join([show_i(r), " = ", show_i(q), " * ", show_i(new_r), " + ", show_i(r - q * new_r)]), join(["quotient ", show_i(q)]))
+        let tmp = t - q * new_t
+        t = new_t
+        new_t = tmp
+        let tmp_r = r - q * new_r
+        r = new_r
+        new_r = tmp_r
+    }
+    if r != 1 { fail .NoInverse }
+    mod_norm(t, modulus)
+}
+
+priv fn mod_pow(base: i64, exp: i64, modulus: i64, mut log: quotient_engine.steps.StepLog) -> i64 fails { NumberError } {
+    let m = abs_i64(modulus)
+    if m == 0 { fail .BadModulus }
+    if m == 1 { return 0 }
+    let b = mod_norm(base, m)
+    let e = exp
+    if e < 0 {
+        let inv = mod_inverse(b, m, mut log)?
+        record(mut log, .Substitute, join([show_i(base), "^(", show_i(exp), ") mod ", show_i(m)]), join([show_i(inv), "^", show_i(-exp), " mod ", show_i(m)]))
+        b = inv
+        e = -exp
+    }
+    let result = 1 % m
+    while e > 0 {
+        if e % 2 == 1 { result = (result * b) % m }
+        b = (b * b) % m
+        e = e / 2
+    }
+    result
+}
+
+/// Solve a x = b (mod m). Returns the solutions modulo m.
+priv fn congruence_text(a: i64, b: i64, m: i64, mut log: quotient_engine.steps.StepLog) -> str fails { NumberError } {
+    let modulus = abs_i64(m)
+    if modulus == 0 { fail .BadModulus }
+    let g = gcd2(a, modulus)
+    record(mut log, .Evaluate, join([show_i(a), " x = ", show_i(b), " (mod ", show_i(modulus), ")"]), join(["gcd(", show_i(a), ", ", show_i(modulus), ") = ", show_i(g)]))
+    if g == 0 { fail .BadModulus }
+    if b % g != 0 { return "no solution" }
+    let a1 = a / g
+    let b1 = b / g
+    let m1 = modulus / g
+    let inv = if abs_i64(m1) == 1 { 0 } else { mod_inverse(a1, m1, mut log)? }
+    let x0 = mod_norm(inv * mod_norm(b1, m1), m1)
+    let out: Vec<i64> = []
+    let k = 0
+    while k < g {
+        out.push(x0 + k * m1)
+        k += 1
+    }
+    let text = join(["x = ", list_text(out), " (mod ", show_i(modulus), ")"])
+    record(mut log, .Evaluate, join([show_i(g), " solution(s)"]), text.clone())
+    text
+}
+
+priv fn digit_value(byte: u8) -> Option<i64> {
+    if byte >= 48 && byte <= 57 { return .Some((byte - 48).to_i64()) }
+    if byte >= 97 && byte <= 122 { return .Some((byte - 97 + 10).to_i64()) }
+    if byte >= 65 && byte <= 90 { return .Some((byte - 65 + 10).to_i64()) }
+    .None
+}
+
+priv fn digits() -> str { "0123456789abcdefghijklmnopqrstuvwxyz" }
+
+/// Parse an integer written in the given base.
+priv fn parse_base(text: str, base: i64) -> i64 fails { NumberError } {
+    if base < 2 || base > 36 { fail .BadBase }
+    let t = quotient_engine.shared.trim_ws(text)
+    if t.is_empty() { fail .BadDigit }
+    let neg = t.byte(0u64) == 45
+    let start = if neg { 1u64 } else { 0u64 }
+    if start >= t.len() { fail .BadDigit }
+    let value = 0
+    let i = start
+    while i < t.len() {
+        let .Some(d) = digit_value(t.byte(i)) else { fail .BadDigit }
+        if d >= base { fail .BadDigit }
+        value = value * base + d
+        i += 1u64
+    }
+    if neg { -value } else { value }
+}
+
+priv fn to_base(n: i64, base: i64) -> str fails { NumberError } {
+    if base < 2 || base > 36 { fail .BadBase }
+    if n == 0 { return "0" }
+    let value = abs_i64(n)
+    let table = digits()
+    let out = ""
+    while value > 0 {
+        let d = value % base
+        out = join([table[d.to_u64()..d.to_u64() + 1u64].clone(), out])
+        value = value / base
+    }
+    if n < 0 { join(["-", out]) } else { out }
+}
+
+/// Source spelling of a base numeral: numbers, names, and fractions of them.
+priv fn numeral_text(expr: quotient_engine.ast.Expr) -> str fails { NumberError } {
+    if expr is .Num(r) { return quotient_engine.rational.Rational.to_str(r) }
+    if expr is .Var(name) { return name.clone() }
+    if expr is .Neg(inner) { return join(["-", numeral_text(child(inner)?)?]) }
+    if expr is .Div(a, b) { return join([numeral_text(child(a)?)?, "/", numeral_text(child(b)?)?]) }
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => fail .BadDigit }
+}
+
+priv fn split_fraction(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 47 { break }
+        i += 1u64
+    }
+    if i >= text.len() { return [text.clone()] }
+    [text[0u64..i].clone(), text[i + 1u64..text.len()].clone()]
+}
+
+/// Convert a numeral in base "from" to base "to", keeping fractions exact by
+/// converting numerator and denominator as integers and reducing.
+priv fn base_text(value: quotient_engine.ast.Expr, from: i64, to: i64, mut log: quotient_engine.steps.StepLog) -> str fails { NumberError } {
+    let text = numeral_text(value)?
+    let parts = split_fraction(text)
+    let n = parse_base(parts[0u64].clone(), from)?
+    if parts.len() == 1u64 {
+        let out = to_base(n, to)?
+        record(mut log, .Evaluate, join([text, " (base ", show_i(from), ")"]), join([out.clone(), " (base ", show_i(to), ")"]))
+        return out
+    }
+    let d = parse_base(parts[1u64].clone(), from)?
+    if d == 0 { fail .Zero }
+    let g = gcd2(n, d)
+    let nn = n / g
+    let dd = d / g
+    if dd < 0 { nn = -nn; dd = -dd }
+    let out = if dd == 1 { to_base(nn, to)? } else { join([to_base(nn, to)?, "/", to_base(dd, to)?]) }
+    record(mut log, .Evaluate, join([text, " (base ", show_i(from), ")"]), join([show_i(nn), "/", show_i(dd), " (base 10)"]))
+    record(mut log, .Evaluate, join([show_i(nn), "/", show_i(dd), " (base 10)"]), join([out.clone(), " (base ", show_i(to), ")"]))
+    out
+}
+
+priv fn ints(args: Vec<quotient_engine.ast.Expr>) -> Vec<i64> fails { NumberError } {
+    let out: Vec<i64> = []
+    for a in args {
+        let .Some(v) = as_int(a) else { fail .NotInteger }
+        out.push(v)
+    }
+    out
+}
+
+pub fn evaluate(source: str) -> NumberResult fails { NumberError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => fail .Parse,
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    let expr = parsed.statements[0u64].expression.clone()
+    let log = quotient_engine.steps.StepLog.new()
+    if expr is .Call(name, args) {
+        if (name == "factors" || name == "divisors") && args.len() == 1u64 {
+            let v = ints(args)?
+            return NumberResult { text: factors_text(v[0u64], mut log)?, steps: log }
+        }
+        if (name == "factor" || name == "prime_factors") && args.len() == 1u64 {
+            let v = ints(args)?
+            return NumberResult { text: factor_text(v[0u64], mut log)?, steps: log }
+        }
+        if (name == "gcd" || name == "gcf") && args.len() >= 2u64 {
+            let v = ints(args)?
+            return NumberResult { text: gcd_text(v, mut log)?, steps: log }
+        }
+        if name == "lcm" && args.len() >= 2u64 {
+            let v = ints(args)?
+            return NumberResult { text: lcm_text(v, mut log)?, steps: log }
+        }
+        if name == "mod" && args.len() == 2u64 {
+            let v = ints(args)?
+            if v[1u64] == 0 { fail .BadModulus }
+            let r = mod_norm(v[0u64], v[1u64])
+            record(mut log, .Evaluate, join([show_i(v[0u64]), " mod ", show_i(v[1u64])]), show_i(r))
+            return NumberResult { text: show_i(r), steps: log }
+        }
+        if name == "modpow" && args.len() == 3u64 {
+            let v = ints(args)?
+            let r = mod_pow(v[0u64], v[1u64], v[2u64], mut log)?
+            record(mut log, .Evaluate, join([show_i(v[0u64]), "^", show_i(v[1u64]), " mod ", show_i(v[2u64])]), show_i(r))
+            return NumberResult { text: show_i(r), steps: log }
+        }
+        if (name == "inverse" || name == "modinv") && args.len() == 2u64 {
+            let v = ints(args)?
+            let r = mod_inverse(v[0u64], v[1u64], mut log)?
+            return NumberResult { text: show_i(r), steps: log }
+        }
+        if name == "congruence" && args.len() == 3u64 {
+            let v = ints(args)?
+            return NumberResult { text: congruence_text(v[0u64], v[1u64], v[2u64], mut log)?, steps: log }
+        }
+        if name == "base" && args.len() == 3u64 {
+            let .Some(from) = as_int(args[1u64].clone()) else { fail .NotInteger }
+            let .Some(to) = as_int(args[2u64].clone()) else { fail .NotInteger }
+            return NumberResult { text: base_text(args[0u64].clone(), from, to, mut log)?, steps: log }
+        }
+        if name == "base" && args.len() == 2u64 {
+            let .Some(to) = as_int(args[1u64].clone()) else { fail .NotInteger }
+            return NumberResult { text: base_text(args[0u64].clone(), 10, to, mut log)?, steps: log }
+        }
+    }
+    fail .Statement
+}
