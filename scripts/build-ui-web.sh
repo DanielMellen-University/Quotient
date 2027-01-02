@@ -54,4 +54,12 @@ else
     python3 "$root/scripts/optimize-wasm.py" "$out/packs/quotient_linalg.wasm"
 fi
 
+# The rewrite topic pack is served from the same relative packs/ directory.
+if [[ -f "$root/build/engine/quotient_rewrite.wasm" ]]; then
+    cp -- "$root/build/engine/quotient_rewrite.wasm" "$out/packs/quotient_rewrite.wasm"
+else
+    BLOOD_WASM_LD="$root/scripts/wasm-ld-rewrite.sh" blood build quotient_rewrite --target wasm32-unknown-unknown --emit cdylib --opt z -o "$out/packs/quotient_rewrite.wasm"
+    python3 "$root/scripts/optimize-wasm.py" "$out/packs/quotient_rewrite.wasm"
+fi
+
 node "$root/scripts/web-size.mjs" "$out"
