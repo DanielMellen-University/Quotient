@@ -78,6 +78,13 @@ function lex(source) {
       i++
       continue
     }
+    if (ch === '′' || ch === "'" || ch === '″') {
+      const adjacent = (ch === '′' || ch === "'") && (source[i + 1] === '′' || source[i + 1] === "'")
+      const double = ch === '″' || adjacent
+      i += adjacent ? 2 : 1
+      tokens.push({ type: 'prime', text: double ? 'double-prime' : 'prime', start, end: i })
+      continue
+    }
     if (ACCENT_KIND.has(ch)) { tokens.push({ type: 'accent', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_ATOM.has(ch)) { tokens.push({ type: 'logical-atom', text: ch, start, end: i + 1 }); i++; continue }
     if (LOGIC_INFIX.has(ch)) { tokens.push({ type: 'logic', text: ch, start, end: i + 1 }); i++; continue }
@@ -291,6 +298,14 @@ class TypingParser {
       if (t.type === '!') {
         this.next()
         out = [...out, span(token('!', 'symbol'), t.start, t.end)]
+      } else if (t.type === 'prime' && out.length) {
+        this.next()
+        const start = out[0].start
+        const body = out.length === 1 && out[0].type === 'paren'
+          ? out[0].body
+          : this.slotRow(out, start, t.start)
+        const mark = span(token(t.text, 'symbol'), t.start, t.end)
+        out = [span(sup(body, this.slotRow([mark], t.start, t.end)), start, t.end)]
       } else if (t.type === 'accent' && out.length) {
         this.next()
         const start = out[0].start
@@ -434,6 +449,32 @@ class TypingParser {
     return span(sqrt(this.slotRow(body, start, end)), start, end)
   }
 
+  // The engine's two-argument arrow spelling carries the approach side.
+  // Reconstruct that notation without turning the trailing sign into a sum.
+  arrowLimit(nameTok, body) {
+    const variable = this.peek()
+    if (variable.type !== 'identifier') return null
+    const arrow = this.peek(1).text === '→' ? 1
+      : this.peek(1).text === '-' && this.peek(2).text === '>' ? 2 : 0
+    if (!arrow) return null
+    const saved = this.at
+    this.at += 1 + arrow
+    const start = this.here()
+    const target = this.sequence([')', ','])
+    const close = this.peek()
+    if (close.type !== ')' && close.type !== 'eof') { this.at = saved; return null }
+    const last = target.at(-1)
+    const side = target.length > 1 && last.type === 'token' && last.kind === 'operator'
+      ? (last.value === '+' ? 'right' : last.value === '-' ? 'left' : undefined)
+      : undefined
+    const end = side ? target.pop().start : close.start
+    if (close.type === ')') this.next()
+    return [span(bigop('limit', {
+      body, variable: this.slotRow([span(token(variable.text, 'identifier'), variable.start, variable.end)], variable.start, variable.end),
+      lower: this.slotRow(target, start, end),
+    }, ['variable', 'lower'], side), nameTok.start, this.behind())]
+  }
+
   call(name) {
     const nameTok = this.tokens[this.at - 1]
     this.next()
@@ -450,6 +491,10 @@ class TypingParser {
       readArg()
       while (this.peek().type === ',') {
         this.next()
+        if ((name === 'limit' || name === 'lim') && args.length === 1) {
+          const result = this.arrowLimit(nameTok, this.slotRow(args[0], spans[0].start, spans[0].end))
+          if (result) return result
+        }
         readArg()
       }
     }

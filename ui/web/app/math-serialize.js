@@ -1,7 +1,7 @@
 // QT-125: serializers from the structured math document to engine source,
 // readable plain text, LaTeX, and the JSON tree form.
 
-import { ACCENT_MARKS, BIGOPS, DERIVATIVES, LOGIC_LATEX, NUMBER_SET_LETTERS, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
+import { ACCENT_MARKS, BIGOPS, DERIVATIVES, LOGIC_LATEX, NUMBER_SET_LETTERS, TOKEN_KINDS, getSlot, isCallPair, isEmptyRow, limitApproachSign, pathKey, postfixBaseIsAtomic, presetPostfix, slotNames } from './math-doc.js'
 
 const RELATIONS = ['=', '<', '>', '<=', '>=']
 const GREEK = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
@@ -64,7 +64,7 @@ function engineBase(base) {
 
 function notationSuffix(node) {
   const preset = presetPostfix(node)
-  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : null
+  return preset === 'deg' ? '°' : preset === 'prime' ? '′' : preset === 'double-prime' ? '″' : null
 }
 
 let preserveDegreeMarks = false
@@ -73,7 +73,7 @@ function serializedPower(node, base, exponent) {
     if (!base) return '°'
     return preserveDegreeMarks ? '(' + base + ')°' : '(' + base + ' * pi / 180)'
   }
-  if (notationSuffix(node) === '′') return base + '′'
+  if (notationSuffix(node)) return base + notationSuffix(node)
   return base + '^' + exponent
 }
 
@@ -91,23 +91,38 @@ function engineSubscript(node) {
   return engineRow(node.base) + '_' + engineRow(node.lower)
 }
 
-function engineBigop(node) {
-  const body = engineRow(node.body)
-  const variable = node.variable !== undefined ? engineRow(node.variable) : null
-  const lower = node.lower !== undefined ? engineRow(node.lower) : null
-  const upper = node.upper !== undefined ? engineRow(node.upper) : null
+function directedLimitSource(node, write) {
+  return 'limit(' + write(node.body) + ', ' + write(node.variable) + ' -> ' +
+    write(node.lower) + limitApproachSign(node) + ')'
+}
+
+function bigopSource(node, write) {
+  const body = write(node.body)
+  const variable = node.variable !== undefined ? write(node.variable) : null
+  const lower = node.lower !== undefined ? write(node.lower) : null
+  const upper = node.upper !== undefined ? write(node.upper) : null
   if (node.op === 'integral') {
     const args = [body, variable === null ? 'x' : variable]
     if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
     return 'int(' + args.join(', ') + ')'
   }
   if (node.op === 'limit') {
-    return 'limit(' + [body, variable === null ? 'x' : variable, lower === null ? '0' : lower].join(', ') + ')'
+    const side = limitApproachSign(node)
+    if (side) return directedLimitSource(node, write)
+    return 'limit(' + [body, variable ?? 'x', lower ?? '0'].join(', ') + ')'
   }
   const name = node.op === 'product' ? 'product' : 'sum'
   const args = [body]
   if (variable !== null || lower !== null || upper !== null) args.push(variable === null ? 'k' : variable)
   if (lower !== null || upper !== null) args.push(lower === null ? '' : lower, upper === null ? '' : upper)
+  return name + '(' + args.join(', ') + ')'
+}
+
+function derivativeSource(node, write) {
+  const name = node.kind === 'partial' ? 'partial' : 'diff'
+  const args = [write(node.body)]
+  if (node.variable !== undefined) args.push(write(node.variable))
+  if (node.order !== undefined) args.push(write(node.order))
   return name + '(' + args.join(', ') + ')'
 }
 
@@ -148,14 +163,8 @@ function engineNode(node) {
       if (node.otherwise !== undefined) parts.push(engineRow(node.otherwise))
       return 'piecewise(' + parts.join(', ') + ')'
     }
-    case 'bigop': return engineBigop(node)
-    case 'derivative': {
-      const name = node.kind === 'partial' ? 'partial' : 'diff'
-      const args = [engineRow(node.body)]
-      if (node.variable !== undefined) args.push(engineRow(node.variable))
-      if (node.order !== undefined) args.push(engineRow(node.order))
-      return name + '(' + args.join(', ') + ')'
-    }
+    case 'bigop': return bigopSource(node, engineRow)
+    case 'derivative': return derivativeSource(node, engineRow)
     default: throw new Error('cannot serialize node ' + node.type)
   }
 }
@@ -296,6 +305,8 @@ export function toEditorSource(doc) {
       case 'overline': case 'vector': return accentSource(node, editableRow)
       case 'floor': case 'ceil': return node.type + '(' + editableRow(node.body) + ')'
       case 'matrix': return '[' + node.cells.map(line => '[' + line.map(editableRow).join(', ') + ']').join(', ') + ']'
+      case 'bigop': return bigopSource(node, editableRow)
+      case 'derivative': return derivativeSource(node, editableRow)
       default: return engineNode(node)
     }
   }
@@ -327,6 +338,12 @@ function group(text) {
   return /^[A-Za-z0-9_.]+$/.test(text) ? text : '(' + text + ')'
 }
 
+// The ordinary call spelling also lets plain-only clipboard targets recover
+// all calculus slots. Empty arguments restore empty editor rows, not arrays.
+function plainCalculusArgument(row) {
+  return toEditorSource(row)
+}
+
 function plainNode(node) {
   switch (node.type) {
     case 'token': return node.value
@@ -355,20 +372,8 @@ function plainNode(node) {
       if (node.otherwise !== undefined) parts.push(plainRow(node.otherwise) + ' otherwise')
       return '{ ' + parts.join('; ') + ' }'
     }
-    case 'bigop': {
-      let text = node.op
-      if (node.lower !== undefined || node.variable !== undefined) {
-        text += '[' + (node.variable !== undefined ? plainRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? plainRow(node.lower) : '') + ']'
-      }
-      if (node.upper !== undefined) text += ' to ' + plainRow(node.upper)
-      return text + '(' + plainRow(node.body) + ')'
-    }
-    case 'derivative': {
-      let text = node.kind === 'partial' ? 'partial' : 'd/d' + (node.variable !== undefined ? plainRow(node.variable) : 'x')
-      if (node.order !== undefined) text += '^' + group(plainRow(node.order))
-      if (node.kind === 'partial' && node.variable !== undefined) text += '/partial ' + plainRow(node.variable)
-      return text + '(' + plainRow(node.body) + ')'
-    }
+    case 'bigop': return bigopSource(node, plainCalculusArgument)
+    case 'derivative': return derivativeSource(node, plainCalculusArgument)
     default: return ''
   }
 }
@@ -390,6 +395,7 @@ function latexToken(node) {
   const v = node.value
   if (node.kind === 'symbol' && v === 'deg') return BS + 'circ'
   if (node.kind === 'symbol' && v === 'prime') return BS + 'prime'
+  if (node.kind === 'symbol' && v === 'double-prime') return BS + 'prime' + BS + 'prime'
   if (Object.hasOwn(LOGIC_LATEX, v)) return BS + LOGIC_LATEX[v]
   if (Object.hasOwn(NUMBER_SET_LETTERS, v)) return BS + 'mathbb{' + NUMBER_SET_LETTERS[v] + '}'
   if (LATEX_SYMBOLS[v]) return LATEX_SYMBOLS[v]
@@ -435,7 +441,8 @@ function latexNode(node) {
       let text = symbol
       if (node.op === 'limit') {
         if (node.variable !== undefined || node.lower !== undefined) {
-          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') + '}'
+          text += '_{' + (node.variable !== undefined ? latexRow(node.variable) : '') + (node.lower !== undefined ? BS + 'to ' + latexRow(node.lower) : '') +
+            (limitApproachSign(node) ? '^{' + limitApproachSign(node) + '}' : '') + '}'
         }
       } else if (node.lower !== undefined || (node.op !== 'integral' && node.variable !== undefined)) {
         text += '_{' + (node.op !== 'integral' && node.variable !== undefined ? latexRow(node.variable) + (node.lower !== undefined ? ' = ' : '') : '') + (node.lower !== undefined ? latexRow(node.lower) : '') + '}'
@@ -545,6 +552,10 @@ export function expressionFromClipboardJson(text) {
     if (type === 'bigop') {
       if (!BIGOPS.includes(n.op)) invalid()
       clean.op = n.op
+      if (n.side !== undefined) {
+        if (!limitApproachSign(n) || !n.variable || !n.lower) invalid()
+        clean.side = n.side
+      }
     }
     if (type === 'derivative') {
       if (!DERIVATIVES.includes(n.kind)) invalid()

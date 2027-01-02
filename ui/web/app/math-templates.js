@@ -223,11 +223,94 @@ logicFamily('accents', 'Conjugate and vector accents', [
 
 export const LOGIC_KEY_FAMILIES = Object.freeze(logicFamilies)
 
-// Calculus tab
-add('double-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
-add('triple-integral', 'calculus', () => ({ nodes: [bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable']), bigop('integral', {}, ['variable'])] }))
-add('product', 'calculus', () => ({ nodes: [bigop('product', {}, ['lower', 'upper', 'variable'])] }))
-add('second-derivative', 'calculus', () => ({ nodes: [derivative('derivative', { variable: row([id('x')]), order: row([num(2)]) }, ['variable', 'order'])] }))
+// Calculus uses shared insertions where the notation already exists.
+export const CALCULUS_KEY_FAMILIES = Object.freeze([
+  ['integrals', 'Integrals', [
+    ['calculus-integral', '∫', 'Indefinite integral'],
+    ['calculus-definite-integral', '∫ₐᵇ', 'Definite integral'],
+    ['double-integral', '∬', 'Indefinite double integral'],
+    ['bounded-double-integral', '∬ₐᵇ', 'Definite double integral'],
+    ['triple-integral', '∭', 'Indefinite triple integral'],
+    ['bounded-triple-integral', '∭ₐᵇ', 'Definite triple integral'],
+  ]],
+  ['aggregates', 'Sums and products', [
+    ['calculus-sum', '∑', 'Summation'],
+    ['product', '∏', 'Product'],
+  ]],
+  ['limits', 'Limits', [
+    ['calculus-limit', 'lim', 'Limit at a point'],
+    ['calculus-limit-infinity', 'lim→∞', 'Limit as x approaches infinity'],
+    ['calculus-limit-right', 'lim→0⁺', 'Limit as x approaches zero from the right'],
+    ['calculus-limit-left', 'lim→0⁻', 'Limit as x approaches zero from the left'],
+  ]],
+  ['derivatives', 'Derivatives', [
+    ['calculus-ddx', 'd/dx', 'First derivative with respect to x'],
+    ['second-derivative', 'd²/dx²', 'Second derivative with respect to x'],
+    ['prime', 'f′', 'Prime derivative mark'],
+    ['double-prime', 'f″', 'Double prime derivative mark'],
+    ['calculus-partial', '∂/∂x', 'Partial derivative'],
+  ]],
+].map(([id, label, keys]) => Object.freeze({ id, label, keys: Object.freeze(
+  keys.map(([id, caption, label]) => Object.freeze({ id, caption, label }))) })))
+
+// Iterated integrals are nested applications, not a product of ∫ symbols.
+function integralTemplate(depth, bounded) {
+  const variables = ['x', 'y', 'z']
+  let body
+  for (let i = depth - 1; i >= 0; i--) {
+    const slots = { body: body ? [body] : undefined, variable: [id(variables[i])] }
+    body = bigop('integral', slots, bounded ? ['lower', 'upper', 'variable'] : ['variable'])
+  }
+  return {
+    nodes: [body],
+    ...(depth === 1 ? { baseSlot: 'body', capturePrevious: false } : {}),
+    ...(depth > 1 ? { selectionSlotPath: Array(depth).fill('body') } : {}),
+    ...(depth > 1 && !bounded ? { focusSlotPath: Array(depth).fill('body') } : {}),
+  }
+}
+
+add('calculus-integral', 'calculus', () => integralTemplate(1, false))
+add('calculus-definite-integral', 'calculus', () => integralTemplate(1, true))
+add('double-integral', 'calculus', () => integralTemplate(2, false))
+add('bounded-double-integral', 'calculus', () => integralTemplate(2, true))
+add('triple-integral', 'calculus', () => integralTemplate(3, false))
+add('bounded-triple-integral', 'calculus', () => integralTemplate(3, true))
+function aggregateTemplate(name) {
+  return {
+    nodes: [bigop(name, { variable: [id('k')] }, ['lower', 'upper', 'variable'])],
+    baseSlot: 'body', capturePrevious: false,
+  }
+}
+
+add('calculus-sum', 'calculus', () => aggregateTemplate('sum'))
+add('product', 'calculus', () => aggregateTemplate('product'))
+
+function limitTemplate(target, side) {
+  return {
+    nodes: [bigop('limit', { variable: [id('x')], lower: target }, ['lower', 'variable'], side)],
+    baseSlot: 'body', capturePrevious: false,
+  }
+}
+
+add('calculus-limit', 'calculus', () => limitTemplate())
+add('calculus-limit-infinity', 'calculus', () => limitTemplate([sym('inf')]))
+add('calculus-limit-right', 'calculus', () => limitTemplate([num(0)], 'right'))
+add('calculus-limit-left', 'calculus', () => limitTemplate([num(0)], 'left'))
+function leibnizTemplate(order) {
+  return {
+    nodes: [derivative('derivative', {
+      variable: [id('x')], ...(order === undefined ? {} : { order: [num(order)] }),
+    })],
+    baseSlot: 'body', capturePrevious: false,
+  }
+}
+
+add('calculus-ddx', 'calculus', () => leibnizTemplate())
+add('double-prime', 'calculus', () => ({ nodes: [sup(emptyRow(), [sym('double-prime')])], baseSlot: 'base' }))
+add('second-derivative', 'calculus', () => leibnizTemplate(2))
+add('calculus-partial', 'calculus', () => ({
+  nodes: [derivative('partial', {}, ['variable'])], baseSlot: 'body', capturePrevious: false,
+}))
 add('subscript', 'calculus', () => ({ nodes: [sub(emptyRow(), emptyRow())], baseSlot: 'base' }))
 add('subsup', 'calculus', () => ({ nodes: [subsup(emptyRow(), emptyRow(), emptyRow())], baseSlot: 'base' }))
 
@@ -342,6 +425,8 @@ export function buildTemplate(name) {
     baseSlot: built.baseSlot || null,
     ...(built.capturePrevious === false ? { capturePrevious: false } : {}),
     ...(built.focusPath ? { focusPath: built.focusPath } : {}),
+    ...(built.focusSlotPath ? { focusSlotPath: built.focusSlotPath } : {}),
+    ...(built.selectionSlotPath ? { selectionSlotPath: built.selectionSlotPath } : {}),
   }
 }
 
@@ -356,7 +441,10 @@ export function insertTemplateByName(doc, name, edit) {
   }
   if (nodes.length === 1) {
     if (GREEK_KEY_IDS.has(name)) nodes[0][GREEK_KEY_TOKEN] = true
-    edit.insertTemplate(doc, nodes[0], { baseSlot: built.baseSlot, capturePrevious: built.capturePrevious })
+    edit.insertTemplate(doc, nodes[0], {
+      baseSlot: built.baseSlot, capturePrevious: built.capturePrevious,
+      focusSlotPath: built.focusSlotPath, selectionSlotPath: built.selectionSlotPath,
+    })
     return doc
   }
   // Calls are multiple adjacent nodes, but one editor action. Remove the

@@ -143,3 +143,38 @@ async function openCore() {
   return openEngine(readFileSync(path))
 }
 
+
+test('QT-144 one-sided limit keeps its direction through the compiled core wire path', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  const doc = documentFromTyping('limit(1/x, x -> 0+)')
+  assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'limit((1)/(x), x -> 0+)' })
+  if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'limit(1 / x, x -> 0+)')
+})
+
+test('QT-144 left-limit source distinguishes approach sign from a negative point', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  const doc = documentFromTyping('limit(x, t -> -1-)')
+  assert.equal(doc.root.children[0].side, 'left')
+  assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'limit(x, t -> -1-)' })
+  if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'limit(x, t -> (-1)-)')
+})
+
+test('QT-144 prime travels as derivative notation, not a power of prime', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  const doc = documentFromTyping('(x^3)′')
+  assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: '(x^3)′' })
+  if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'diff(x^3, x, 1)')
+})
+
+test('QT-144 double-prime carries second-order differentiation through the core parser', async t => {
+  const core = await openCore()
+  if (!core) t.diagnostic('quotient_core.wasm not built; parser check skipped')
+  for (const spelling of ["f''(x)", 'f′′(x)', 'f″(x)']) {
+    const doc = documentFromTyping(spelling)
+    assert.deepEqual(encodeV2Request('core.parse', { doc }).request.input, { source: 'f″(x)' })
+    if (core) assert.equal(callV2(core, 'core.parse', { doc }).result.text, 'diff(f(x), x, 2)')
+  }
+})

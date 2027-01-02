@@ -229,17 +229,50 @@ export function insertTemplate(doc, node, options = {}) {
     }
   }
   if (hasSelection(doc)) {
-    const picked = baseSlot && selectedExpression(doc)
+    const nested = options.selectionSlotPath && rowAt({ type: 'row', children: [copy] },
+      options.selectionSlotPath.map(slot => ({ index: 0, slot })))
+    const picked = (baseSlot || nested) && selectedExpression(doc)
     deleteExpressionSelection(doc)
-    if (picked) copy[baseSlot] = picked
+    if (picked && nested) nested.children = picked.children
+    else if (picked) copy[baseSlot] = picked
   }
   const path = clonePath(doc.caret.path)
   insertNodes(doc, [copy])
   const index = doc.caret.offset - 1
-  const slot = firstEmptySlot(copy)
-  if (slot) enterSlot(doc, path, index, slot)
+  const target = options.focusSlotPath?.map((slot, i) => ({ index: i === 0 ? index : 0, slot }))
+  const focusedRow = target && rowAt(doc.root, path.concat(target))
+  if (focusedRow && isEmptyRow(focusedRow)) {
+    setCaret(doc, path.concat(target), 0)
+  } else {
+    const slot = firstEmptySlot(copy)
+    if (slot) enterSlot(doc, path, index, slot)
+  }
   clearSelection(doc)
   return doc
+}
+
+// The closest integral owns the command, even if the caret is inside a
+// fraction or another editor structure. Populated bounds are never erased.
+export function toggleIntegralBounds(doc) {
+  for (let path = doc.caret.path; path.length; path = path.slice(0, -1)) {
+    const parent = parentOf(doc.root, path)
+    const node = parent?.node
+    if (node?.type !== 'bigop' || node.op !== 'integral') continue
+    const surrounding = path.slice(0, -1)
+    if (node.lower !== undefined || node.upper !== undefined) {
+      if ((node.lower !== undefined && !isEmptyRow(node.lower)) ||
+          (node.upper !== undefined && !isEmptyRow(node.upper))) return false
+      delete node.lower
+      delete node.upper
+      setCaret(doc, [...surrounding, { index: parent.index, slot: 'body' }], 0)
+    } else {
+      node.lower = emptyRow()
+      node.upper = emptyRow()
+      setCaret(doc, [...surrounding, { index: parent.index, slot: 'lower' }], 0)
+    }
+    return true
+  }
+  return false
 }
 
 function structureIsEmpty(node) {

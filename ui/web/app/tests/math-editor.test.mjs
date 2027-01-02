@@ -914,3 +914,11 @@ test('matrix paste rejects bare semicolons and detects topology loss after repar
   const valid = createDocument([matrix(2, 2, matrixClipboardRows('min(x,y),2\n[[1,2]],4'))])
   assert.equal(matrixSourceKeepsShape(valid), true)
 })
+
+test('QT-144 derivative order has one editable caret path and a static numerator mirror', () => {
+  const doc = createDocument([derivative('derivative', { body: [id('x')], variable: [id('x')], order: [num(2)] })])
+  const output = html(doc)
+  assert.equal((output.match(/data-path="0\.order"/g) ?? []).length, 1)
+  assert.match(output, /<sup class="mq-deriv-order" aria-hidden="true">2<\/sup>/)
+  assert.match(output, /data-slot="order"/)
+})

@@ -10,7 +10,7 @@ import { gapAtPoint, renderMath } from './math-render.js'
 import { cloneDocument, getSlot, GREEK_KEY_TOKEN, hasMatrixCellSeparator, isEmptyRow, pathKey, slotNames } from './math-doc.js'
 import {
   EditorHistory, backspaceExpression, deleteExpressionSelection, deleteForward, insertExpressionDelimiter, insertNotation, insertTypedExpression,
-  hasSelection, matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, placeholderPositions, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection,
+  hasSelection, matrixCellAt, moveArrow, moveMatrixCellByTab, movePlaceholder, pasteMatrixCells, placeholderPositions, replaceExpression, resizeMatrix, restoreKeyboardCallPairs, selectAll, selectedExpression, selectionEnvelope, setSelection, toggleIntegralBounds,
 } from './math-edit.js'
 import { emptySlots, expressionClipboard, MATH_CLIPBOARD_LIMIT, MATH_CLIPBOARD_TYPE, toEditorSource, rememberDegrees } from './math-serialize.js'
 import { insertNode, insertTemplate } from './math-edit.js'
@@ -330,6 +330,12 @@ export class MathEditor {
     this.input.focus({ preventScroll: true })
     this.sync()
     this.applyEdit(doc => insertTemplateByName(doc, name, { insertNode, insertTemplate }))
+  }
+
+  toggleKeyboardIntegralBounds() {
+    this.input.focus({ preventScroll: true })
+    this.sync()
+    this.applyEdit(toggleIntegralBounds)
   }
 
   insertKeyboardMatrix(rows, cols) {

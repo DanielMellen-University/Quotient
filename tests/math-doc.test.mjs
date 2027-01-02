@@ -1592,3 +1592,165 @@ test('grid paste is an atomic rectangle at the active cell', () => {
   assert.notEqual(doc.root.children[0].cells[1][0], cells[0][0])
   valid(doc)
 })
+
+test('QT-144 summation preserves the chosen expression and both bounds', () => {
+  const doc = createDocument([id('k')])
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 1 })
+  insertTemplateByName(doc, 'calculus-sum', edit)
+  assert.equal(pathKey(doc.caret.path), '0.lower')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, num(1))
+  assert.equal(edit.movePlaceholder(doc, 1), true)
+  assert.equal(pathKey(doc.caret.path), '0.upper')
+  insertNode(doc, num(4))
+  assert.equal(source(doc).source, 'sum(k, k, 1, 4)')
+  assert.equal(doc.root.children[0].variable.children[0].value, 'k')
+})
+
+test('QT-144 product preserves the chosen expression and both bounds', () => {
+  const doc = createDocument([id('k')])
+  setSelection(doc, { path: [], offset: 0 }, { path: [], offset: 1 })
+  insertTemplateByName(doc, 'product', edit)
+  assert.equal(pathKey(doc.caret.path), '0.lower')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, num(1))
+  assert.equal(edit.movePlaceholder(doc, 1), true)
+  assert.equal(pathKey(doc.caret.path), '0.upper')
+  insertNode(doc, num(4))
+  assert.equal(source(doc).source, 'product(k, k, 1, 4)')
+  assert.equal(doc.root.children[0].variable.children[0].value, 'k')
+})
+
+test('QT-144 limit leaves the approach point editable and preserves the expression', () => {
+  const doc = createDocument([id('x')])
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-limit', edit)
+  assert.equal(pathKey(doc.caret.path), '0.lower')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, num(2))
+  assert.equal(source(doc).source, 'limit(x, x, 2)')
+  assert.equal(toLatex(doc), '\\lim_{x\\to 2} x')
+})
+
+test('QT-144 infinity preset places the caret in the function body', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'calculus-limit-infinity', edit)
+  assert.equal(pathKey(doc.caret.path), '0.body')
+  insertNode(doc, id('x'))
+  assert.equal(source(doc).source, 'limit(x, x, inf)')
+  assert.equal(toLatex(doc), '\\lim_{x\\to \\infty} x')
+})
+
+test('QT-144 approaches from the right survive structured editing and both clipboard forms', () => {
+  const doc = createDocument([frac([num(1)], [id('x')])])
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-limit-right', edit)
+  assert.equal(source(doc).source, 'limit((1)/(x), x -> 0+)')
+  assert.equal(doc.root.children[0].side, 'right')
+  assert.equal(toLatex(doc), '\\lim_{x\\to 0^{+}} \\frac{1}{x}')
+  const clips = expressionClipboard(doc.root)
+  for (const restored of [documentFromTyping(toEditorSource(doc)), documentFromTyping(clips.plain), documentFromMathClipboard(clips)]) {
+    assert.equal(restored.root.children[0].side, 'right')
+    assert.equal(source(restored).source, source(doc).source)
+  }
+  const changed = documentFromTyping('limit(x^2, y → a+1+)')
+  assert.equal(source(changed).source, 'limit(x^2, y -> a + 1+)')
+})
+
+test('QT-144 left preset uses a prefilled point but an editable variable', () => {
+  const doc = createDocument()
+  insertTemplateByName(doc, 'calculus-limit-left', edit)
+  assert.equal(pathKey(doc.caret.path), '0.body')
+  insertNode(doc, id('x'))
+  setCaret(doc, [{ index: 0, slot: 'variable' }], 1)
+  edit.backspaceExpression(doc)
+  insertNode(doc, id('t'))
+  assert.equal(source(doc).source, 'limit(x, t -> 0-)')
+})
+
+test('QT-144 Leibniz key differentiates the selected expression in a structured body', () => {
+  const doc = createDocument([sup([id('x')], [num(2)])])
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-ddx', edit)
+  assert.equal(source(doc).source, 'diff(x^2, x)')
+  assert.equal(doc.root.children[0].body.children[0].type, 'sup')
+  assert.equal(toLatex(doc), '\\frac{d}{d x} \\left({x}^{2}\\right)')
+})
+
+test('QT-144 second derivative presets an editable order without changing the expression', () => {
+  const doc = createDocument([sup([id('x')], [num(3)])])
+  selectAll(doc)
+  insertTemplateByName(doc, 'second-derivative', edit)
+  assert.equal(source(doc).source, 'diff(x^3, x, 2)')
+  setCaret(doc, [{ index: 0, slot: 'order' }], 1)
+  edit.backspaceExpression(doc)
+  insertNode(doc, num(3))
+  assert.equal(source(doc).source, 'diff(x^3, x, 3)')
+})
+
+test('QT-144 prime is a derivative mark and survives typed source round trips', () => {
+  const doc = createDocument([id('x'), op('+'), id('y')])
+  selectAll(doc)
+  insertTemplateByName(doc, 'prime', edit)
+  assert.equal(source(doc).source, '(x + y)′')
+  assert.equal(source(documentFromTyping(toEditorSource(doc))).source, '(x + y)′')
+  assert.equal(source(documentFromTyping("f'(x)")).source, 'f′(x)')
+})
+
+test('QT-144 double-prime key captures the preceding call as one derivative operand', () => {
+  const doc = documentFromTyping('sin(x)')
+  insertTemplateByName(doc, 'double-prime', edit)
+  assert.equal(source(doc).source, '(sin(x))″')
+  assert.equal(toPlainText(doc), '(sin(x))″')
+  assert.ok(toLatex(doc).includes('\\prime\\prime'))
+})
+
+test('QT-144 partial derivative prompts for the variable after capturing an expression', () => {
+  const doc = documentFromTyping('x^2*y')
+  selectAll(doc)
+  insertTemplateByName(doc, 'calculus-partial', edit)
+  assert.equal(pathKey(doc.caret.path), '0.variable')
+  assert.equal(source(doc).incomplete, true)
+  insertNode(doc, id('y'))
+  assert.equal(source(doc).source, 'partial(x^2 * y, y)')
+})
+
+test('QT-144 multi-integral keys wrap the selected expression into the innermost body', () => {
+  const selected = documentFromTyping('x*y')
+  selectAll(selected)
+  insertTemplateByName(selected, 'triple-integral', edit)
+  assert.equal(source(selected).source, 'int(int(int(x * y, z), y), x)')
+  assert.equal(pathKey(selected.caret.path), '')
+  const bounded = documentFromTyping('x*y')
+  selectAll(bounded)
+  insertTemplateByName(bounded, 'bounded-double-integral', edit)
+  assert.equal(pathKey(bounded.caret.path), '0.lower')
+  assert.equal(toEditorSource(bounded), 'int(int(x * y, y, , ), x, , )')
+})
+
+test('QT-144 optional bounds apply only to the current integral and do not discard numbers', () => {
+  const doc = documentFromTyping('int(int(x,y),x)')
+  setCaret(doc, [{ index: 0, slot: 'body' }, { index: 0, slot: 'body' }], 1)
+  assert.equal(edit.toggleIntegralBounds(doc), true)
+  assert.equal(pathKey(doc.caret.path), '0.body/0.lower')
+  assert.equal(toEditorSource(doc), 'int(int(x, y, , ), x)')
+  assert.equal(edit.toggleIntegralBounds(doc), true)
+  assert.equal(toEditorSource(doc), 'int(int(x, y), x)')
+  assert.equal(edit.toggleIntegralBounds(doc), true)
+  insertNode(doc, num(0))
+  assert.equal(edit.toggleIntegralBounds(doc), false)
+  assert.equal(toEditorSource(doc), 'int(int(x, y, 0, ), x)')
+  assert.equal(edit.toggleIntegralBounds(createDocument([id('x')])), false)
+})
+
+test('QT-144 plain-only copies restore nested bounds, sums, products and derivative slots', () => {
+  for (const text of [
+    'int(int(x*y,y,0,2),x)', 'sum(k^2,k,1,n)', 'product(k,k,1,n)',
+    'diff(x^3,x,2)', 'partial((x+1)/y,y)', 'limit(x,x,inf)', 'int(,x,0,)',
+  ]) {
+    const doc = documentFromTyping(text)
+    const pasted = documentFromMathClipboard({ plain: toPlainText(doc) })
+    assert.deepEqual(source(pasted), source(doc), text)
+    assert.deepEqual(slotNames(pasted.root.children[0]), slotNames(doc.root.children[0]), text)
+  }
+})
