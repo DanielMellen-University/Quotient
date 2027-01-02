@@ -86,15 +86,21 @@ priv fn parse_failure(error: quotient_engine.parser.ParseError) -> quotient_engi
     }
 }
 
-priv fn matrix_operation(input: str) -> str {
-    let parsed = match quotient_engine.api.parse(input) {
-        .Ok(doc) => doc,
-        .Err(error) => return failure(parse_failure(error)),
+priv fn exponent_rules_operation(input: str) -> str {
+    let solved = match (try { quotient_rewrite.exponent_rules.evaluate(input)? }) {
+        .Ok(value) => value,
+        .Err(quotient_rewrite.exponent_rules.ExpError.Parse) => return fail_req("INVALID_REQUEST", "Could not parse the exponent input"),
+        .Err(quotient_rewrite.exponent_rules.ExpError.Statement) => return fail_req("INVALID_REQUEST", "Enter one expression"),
+        .Err(quotient_rewrite.exponent_rules.ExpError.ZeroBase) => return fail_req("UNDEFINED", "Zero to the power zero is undefined"),
+        .Err(quotient_rewrite.exponent_rules.ExpError.BadInput) => return fail_req("INVALID_REQUEST", "Scientific notation needs a decimal number"),
+        .Err(_) => return fail_req("UNSUPPORTED", "Could not apply the exponent rules"),
     }
-    match quotient_engine.matrix_syntax.response(parsed) {
-        .Ok(result) => success(result),
-        .Err(error) => failure(error),
-    }
+    let steps = try { solved.steps.to_json()? } catch { _ => return fail_req("LIMIT", "The steps exceed the display limits") }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"text\":")
+    quotient_engine.json.write_string(mut out, solved.text)
+    out.push_byte(125u8)
+    success_with_steps(std.bytes.Bytes.into_str(move out) ?? "{}", steps)
 }
 
 /// becomes an error envelope instead of a trap.
@@ -123,8 +129,8 @@ pub fn handle_v1(request: [u8]) -> str {
 pub fn dispatch_v1(op: str, input: str) -> str {
     let response = if op == "version" {
         version_operation(input)
-    } else if op == "matrix" {
-        matrix_operation(input)
+    } else if op == "exponent_rules" {
+        exponent_rules_operation(input)
     } else {
         fail_req("UNKNOWN_OP", "Unknown operation")
     }
