@@ -616,6 +616,21 @@ Named calls:
 
 Division by zero is reported as UNDEFINED. The same operation is available as algebra.arithmetic on wire protocol v2.
 
+## Number theory
+
+The standalone engine and the algebra pack accept the number_theory operation. The result holds text and the steps.
+
+- factors(n) lists every divisor of n, including negative divisors, and reports the even, odd, positive, and negative divisors and the biggest divisor.
+- factor(n) writes the prime factorization with exponents, splitting off one prime factor per step. Negative n starts with -1.
+- gcd(a, b, ...) and lcm(a, b, ...) work on two or more integers. The gcd steps show the Euclidean algorithm.
+- mod(a, n) gives the remainder from 0 to n - 1.
+- modpow(a, e, n) gives a^e mod n. A negative exponent uses the modular inverse.
+- inverse(a, n) gives the inverse of a modulo n, with Euclidean algorithm steps.
+- congruence(a, b, n) solves a x = b (mod n) and lists every solution modulo n, or says no solution.
+- base(x, to) converts a base 10 integer to another base, and base(x, from, to) converts between bases 2 to 36. x can be a fraction, and digits that are not valid for the base are rejected.
+
+Zero is reported as UNDEFINED where the operation is not defined. The same operation is available as algebra.number_theory on wire protocol v2.
+
 ## Quadratic equations
 
 `quotient_engine.api.solve_quadratic(source)` solves one equation of degree
