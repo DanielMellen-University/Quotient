@@ -1,0 +1,732 @@
+namespace quotient_rewrite.exponent_rules
+
+// QT-152: exponent rules with steps, fractional exponents and radicals,
+// and scientific notation. Lives in the rewrite pack only.
+
+pub enum ExpError { Parse, Statement, BadInput, ZeroBase, Limit }
+
+pub struct ExpResult {
+    pub text: str,
+    pub steps: quotient_engine.steps.StepLog,
+}
+
+priv fn bx(move e: quotient_engine.ast.Expr) -> Box<quotient_engine.ast.Expr> { quotient_engine.ast.boxed(move e) }
+
+priv fn child(b: Box<quotient_engine.ast.Expr>) -> quotient_engine.ast.Expr fails { ExpError } {
+    try { quotient_engine.ast.boxed_child(b)? } catch { _ => fail .Limit }
+}
+
+priv fn join(parts: Vec<str>) -> str { quotient_engine.shared.join_parts(parts) }
+
+priv fn text_of(expr: quotient_engine.ast.Expr) -> str fails { ExpError } {
+    try { quotient_engine.ast.to_text(expr)? } catch { _ => fail .Limit }
+}
+
+priv fn snap(expr: quotient_engine.ast.Expr) -> quotient_engine.steps.Snapshot fails { ExpError } {
+    try { quotient_engine.steps.snapshot_expr(expr)? } catch { _ => fail .Limit }
+}
+
+priv fn num(n: i64) -> quotient_engine.ast.Expr { .Num(quotient_engine.rational.Rational.from_i64(n)) }
+
+priv fn same(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> bool {
+    let x = try { text_of(a)? } catch { _ => return false }
+    let y = try { text_of(b)? } catch { _ => return false }
+    x == y
+}
+
+priv fn as_int(expr: quotient_engine.ast.Expr) -> Option<i64> {
+    if expr is .Num(r) {
+        let text = quotient_engine.rational.Rational.to_str(r)
+        if text.contains("/") { return .None }
+        try { return .Some(std.num.parse_i64(text)?) } catch { _ => return .None }
+    }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return .None }
+        let .Some(v) = as_int(c) else { return .None }
+        return .Some(-v)
+    }
+    .None
+}
+
+/// Numerator and denominator of a rational exponent that is not an integer.
+priv fn fraction_parts(expr: quotient_engine.ast.Expr) -> Option<Vec<i64>> {
+    if expr is .Div(a, b) {
+        let top = try { child(a)? } catch { _ => return .None }
+        let bottom = try { child(b)? } catch { _ => return .None }
+        let .Some(m) = as_int(top) else { return .None }
+        let .Some(n) = as_int(bottom) else { return .None }
+        if n <= 1 || m == 0 { return .None }
+        return .Some([m, n])
+    }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return .None }
+        let .Some(parts) = fraction_parts(c) else { return .None }
+        return .Some([-parts[0u64], parts[1u64]])
+    }
+    .None
+}
+
+priv fn is_zero_expr(expr: quotient_engine.ast.Expr) -> bool { as_int(expr) is .Some(0) }
+
+/// Base and exponent of a power, treating a plain factor as exponent 1.
+priv fn power_parts(expr: quotient_engine.ast.Expr) -> Vec<quotient_engine.ast.Expr> fails { ExpError } {
+    if expr is .Pow(a, b) { return [child(a)?, child(b)?] }
+    [expr.clone(), num(1)]
+}
+
+priv fn power(base: quotient_engine.ast.Expr, exp: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if as_int(exp.clone()) is .Some(1) { return base.clone() }
+    .Pow(bx(base.clone()), bx(exp.clone()))
+}
+
+priv fn simplified(expr: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    try { let done = quotient_engine.simplifier.simplify(expr.clone())?; done.expression } catch { _ => expr }
+}
+
+priv fn sum_expr(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if as_int(a.clone()) is .Some(x) && as_int(b.clone()) is .Some(y) { return num(x + y) }
+    simplified(.Add([a.clone(), b.clone()]))
+}
+
+priv fn diff_expr(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if as_int(a.clone()) is .Some(x) && as_int(b.clone()) is .Some(y) { return num(x - y) }
+    sum_expr(a, .Neg(bx(b.clone())))
+}
+
+priv fn prod_expr(a: quotient_engine.ast.Expr, b: quotient_engine.ast.Expr) -> quotient_engine.ast.Expr {
+    if as_int(a.clone()) is .Some(x) && as_int(b.clone()) is .Some(y) { return num(x * y) }
+    simplified(.Mul([a.clone(), b.clone()]))
+}
+
+priv fn radical(base: quotient_engine.ast.Expr, degree: i64) -> quotient_engine.ast.Expr {
+    if degree == 2 { return .Call("sqrt", [base.clone()]) }
+    if degree == 3 { return .Call("cbrt", [base.clone()]) }
+    .Call("root", [base.clone(), num(degree)])
+}
+
+priv struct Rewrite {
+    expr: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+    changed: bool,
+}
+
+priv fn keep(expr: quotient_engine.ast.Expr) -> Rewrite { Rewrite { expr: expr.clone(), rule: .Simplify, changed: false } }
+
+priv fn change(expr: quotient_engine.ast.Expr, rule: quotient_engine.steps.Rule) -> Rewrite {
+    Rewrite { expr: expr.clone(), rule: rule, changed: true }
+}
+
+/// Apply one exponent rule at this node, if one applies.
+priv fn rule_here(expr: quotient_engine.ast.Expr) -> Rewrite fails { ExpError } {
+    if expr is .Pow(a, b) {
+        let base = child(a)?
+        let exp = child(b)?
+        if is_zero_expr(exp.clone()) {
+            if is_zero_expr(base.clone()) { fail .ZeroBase }
+            return change(num(1), .ZeroPower)
+        }
+        if as_int(exp.clone()) is .Some(n) && n < 0 {
+            return change(.Div(bx(num(1)), bx(power(base, num(-n)))), .Simplify)
+        }
+        if base is .Pow(ib, ie) {
+            let inner_base = child(ib)?
+            let inner_exp = child(ie)?
+            return change(power(inner_base, prod_expr(inner_exp, exp)), .PowerOfPower)
+        }
+        if base is .Mul(items) {
+            let out: Vec<quotient_engine.ast.Expr> = []
+            for item in items { out.push(power(item.clone(), exp.clone())) }
+            return change(.Mul(out), .PowerOfProduct)
+        }
+        if base is .Div(l, r) {
+            return change(.Div(bx(power(child(l)?, exp.clone())), bx(power(child(r)?, exp))), .PowerOfProduct)
+        }
+        if base is .Neg(inner) && as_int(exp.clone()) is .Some(n) {
+            let positive = power(child(inner)?, exp.clone())
+            if n % 2 == 0 { return change(positive, .PowerOfProduct) }
+            return change(.Neg(bx(positive)), .PowerOfProduct)
+        }
+        return keep(expr)
+    }
+    if expr is .Mul(items) {
+        let i = 0u64
+        while i < items.len() {
+            let j = i + 1u64
+            while j < items.len() {
+                let left = power_parts(items[i].clone())?
+                let right = power_parts(items[j].clone())?
+                if same(left[0u64].clone(), right[0u64].clone()) && (!(left[0u64] is .Num(_)) || !(as_int(left[1u64].clone()) is .Some(1) && as_int(right[1u64].clone()) is .Some(1))) {
+                    let out: Vec<quotient_engine.ast.Expr> = []
+                    let k = 0u64
+                    for item in items {
+                        if k != i && k != j { out.push(item.clone()) }
+                        k += 1u64
+                    }
+                    out.push(power(left[0u64].clone(), sum_expr(left[1u64].clone(), right[1u64].clone())))
+                    let result: quotient_engine.ast.Expr = if out.len() == 1u64 { out[0u64].clone() } else { .Mul(out) }
+                    return change(result, .MultiplyPowers)
+                }
+                j += 1u64
+            }
+            i += 1u64
+        }
+        return keep(expr)
+    }
+    if expr is .Div(a, b) {
+        let top = child(a)?
+        let bottom = child(b)?
+        let left = power_parts(top.clone())?
+        if top is .Mul(_) { return keep(expr) }
+        if bottom is .Mul(items) {
+            let j = 0u64
+            for item in items {
+                let right = power_parts(item.clone())?
+                if same(left[0u64].clone(), right[0u64].clone()) && (!(left[0u64] is .Num(_)) || !(as_int(left[1u64].clone()) is .Some(1) && as_int(right[1u64].clone()) is .Some(1))) {
+                    let rest: Vec<quotient_engine.ast.Expr> = []
+                    let k = 0u64
+                    for other in items {
+                        if k != j { rest.push(other.clone()) }
+                        k += 1u64
+                    }
+                    let quotient = power(left[0u64].clone(), diff_expr(left[1u64].clone(), right[1u64].clone()))
+                    if rest.is_empty() { return change(quotient, .MultiplyPowers) }
+                    let denom: quotient_engine.ast.Expr = if rest.len() == 1u64 { rest[0u64].clone() } else { .Mul(rest) }
+                    return change(.Div(bx(quotient), bx(denom)), .MultiplyPowers)
+                }
+                j += 1u64
+            }
+            return keep(expr)
+        }
+        let right = power_parts(bottom.clone())?
+        if same(left[0u64].clone(), right[0u64].clone()) && (!(left[0u64] is .Num(_)) || !(as_int(left[1u64].clone()) is .Some(1) && as_int(right[1u64].clone()) is .Some(1))) {
+            return change(power(left[0u64].clone(), diff_expr(left[1u64].clone(), right[1u64].clone())), .MultiplyPowers)
+        }
+        return keep(expr)
+    }
+    keep(expr)
+}
+
+priv struct Found {
+    expr: quotient_engine.ast.Expr,
+    rule: quotient_engine.steps.Rule,
+    changed: bool,
+}
+
+priv fn found(r: Rewrite) -> Found { Found { expr: r.expr.clone(), rule: r.rule, changed: r.changed } }
+
+/// Find the first node, parents before children, where a rule applies,
+/// and rebuild the tree with that one change.
+priv fn one_step(expr: quotient_engine.ast.Expr) -> Found fails { ExpError } {
+    let here = rule_here(expr.clone())?
+    if here.changed { return found(here) }
+    if expr is .Pow(a, b) {
+        let base = one_step(child(a)?)?
+        if base.changed { return Found { expr: .Pow(bx(base.expr), b.clone()), rule: base.rule, changed: true } }
+        let exp = one_step(child(b)?)?
+        if exp.changed { return Found { expr: .Pow(a.clone(), bx(exp.expr)), rule: exp.rule, changed: true } }
+    } else if expr is .Mul(items) {
+        let i = 0u64
+        for item in items {
+            let got = one_step(item.clone())?
+            if got.changed {
+                let out: Vec<quotient_engine.ast.Expr> = []
+                let k = 0u64
+                for other in items {
+                    if k == i { out.push(got.expr.clone()) } else { out.push(other.clone()) }
+                    k += 1u64
+                }
+                return Found { expr: .Mul(out), rule: got.rule, changed: true }
+            }
+            i += 1u64
+        }
+    } else if expr is .Add(items) {
+        let i = 0u64
+        for item in items {
+            let got = one_step(item.clone())?
+            if got.changed {
+                let out: Vec<quotient_engine.ast.Expr> = []
+                let k = 0u64
+                for other in items {
+                    if k == i { out.push(got.expr.clone()) } else { out.push(other.clone()) }
+                    k += 1u64
+                }
+                return Found { expr: .Add(out), rule: got.rule, changed: true }
+            }
+            i += 1u64
+        }
+    } else if expr is .Div(a, b) {
+        let left = one_step(child(a)?)?
+        if left.changed { return Found { expr: .Div(bx(left.expr), b.clone()), rule: left.rule, changed: true } }
+        let right = one_step(child(b)?)?
+        if right.changed { return Found { expr: .Div(a.clone(), bx(right.expr)), rule: right.rule, changed: true } }
+    } else if expr is .Neg(a) {
+        let inner = one_step(child(a)?)?
+        if inner.changed { return Found { expr: .Neg(bx(inner.expr)), rule: inner.rule, changed: true } }
+    } else if expr is .Call(name, args) {
+        let i = 0u64
+        for item in args {
+            let got = one_step(item.clone())?
+            if got.changed {
+                let out: Vec<quotient_engine.ast.Expr> = []
+                let k = 0u64
+                for other in args {
+                    if k == i { out.push(got.expr.clone()) } else { out.push(other.clone()) }
+                    k += 1u64
+                }
+                return Found { expr: .Call(name.clone(), out), rule: got.rule, changed: true }
+            }
+            i += 1u64
+        }
+    }
+    Found { expr: expr.clone(), rule: .Simplify, changed: false }
+}
+
+const MAX_STEPS: u64 = 64u64
+
+priv fn apply_rules(start: quotient_engine.ast.Expr, mut log: quotient_engine.steps.StepLog) -> str fails { ExpError } {
+    let current = start.clone()
+    let count = 0u64
+    while count < MAX_STEPS {
+        let got = one_step(current.clone())?
+        if !got.changed { break }
+        let before = snap(current)?
+        let after = snap(got.expr)?
+        if before.text == after.text { break }
+        let _ = try { log.push(got.rule, before, after)? } catch { _ => fail .Limit }
+        current = got.expr.clone()
+        count += 1u64
+    }
+    text_of(current)?
+}
+
+priv fn record(mut log: quotient_engine.steps.StepLog, rule: quotient_engine.steps.Rule, before: quotient_engine.ast.Expr, after: quotient_engine.ast.Expr) fails { ExpError } {
+    let _ = try { log.push(rule, snap(before)?, snap(after)?)? } catch { _ => fail .Limit }
+}
+
+/// Rewrite radicals as fractional exponents, one radical per step.
+priv fn radicals_to_powers(expr: quotient_engine.ast.Expr) -> Option<Found> {
+    if expr is .Call(name, args) {
+        let degree: i64 = if name == "sqrt" && args.len() == 1u64 { 2 } else if name == "cbrt" && args.len() == 1u64 { 3 } else { 0 }
+        if degree != 0 {
+            let frac: quotient_engine.ast.Expr = .Div(bx(num(1)), bx(num(degree)))
+            return .Some(Found { expr: .Pow(bx(args[0u64].clone()), bx(frac)), rule: .Simplify, changed: true })
+        }
+        if name == "root" && args.len() == 2u64 {
+            if as_int(args[1u64].clone()) is .Some(n) && n >= 2 {
+                let frac: quotient_engine.ast.Expr = .Div(bx(num(1)), bx(num(n)))
+                return .Some(Found { expr: .Pow(bx(args[0u64].clone()), bx(frac)), rule: .Simplify, changed: true })
+            }
+        }
+        // a root raised to a power: root(x, n)^m = x^(m/n)
+        if name == "sqrt" || name == "cbrt" || name == "root" { return .None }
+    }
+    if expr is .Pow(a, b) {
+        let base = try { child(a)? } catch { _ => return .None }
+        let exp = try { child(b)? } catch { _ => return .None }
+        if base is .Call(name, args) && as_int(exp.clone()) is .Some(m) {
+            let degree: i64 = if name == "sqrt" && args.len() == 1u64 { 2 } else if name == "cbrt" && args.len() == 1u64 { 3 } else if name == "root" && args.len() == 2u64 { as_int(args[1u64].clone()) ?? 0 } else { 0 }
+            if degree >= 2 {
+                let frac: quotient_engine.ast.Expr = .Div(bx(num(m)), bx(num(degree)))
+                return .Some(Found { expr: .Pow(bx(args[0u64].clone()), bx(frac)), rule: .PowerOfPower, changed: true })
+            }
+        }
+        let inner = radicals_to_powers(base)
+        if inner is .Some(got) { return .Some(Found { expr: .Pow(bx(got.expr), b.clone()), rule: got.rule, changed: true }) }
+        let inner_exp = radicals_to_powers(exp)
+        if inner_exp is .Some(got) { return .Some(Found { expr: .Pow(a.clone(), bx(got.expr)), rule: got.rule, changed: true }) }
+        return .None
+    }
+    if expr is .Add(items) {
+        let got = radicals_to_powers(.Mul(items.clone()))
+        if got is .Some(f) {
+            if f.expr is .Mul(out) { return .Some(Found { expr: .Add(out), rule: f.rule, changed: true }) }
+        }
+        return .None
+    }
+    if expr is .Mul(items) {
+        let i = 0u64
+        for item in items {
+            let got = radicals_to_powers(item.clone())
+            if got is .Some(found_item) {
+                let out: Vec<quotient_engine.ast.Expr> = []
+                let k = 0u64
+                for other in items {
+                    if k == i { out.push(found_item.expr.clone()) } else { out.push(other.clone()) }
+                    k += 1u64
+                }
+                let rebuilt: quotient_engine.ast.Expr = if expr is .Mul(_) { .Mul(out) } else { .Add(out) }
+                return .Some(Found { expr: rebuilt, rule: found_item.rule, changed: true })
+            }
+            i += 1u64
+        }
+        return .None
+    }
+    if expr is .Div(a, b) {
+        let left = try { child(a)? } catch { _ => return .None }
+        let right = try { child(b)? } catch { _ => return .None }
+        let l = radicals_to_powers(left)
+        if l is .Some(got) { return .Some(Found { expr: .Div(bx(got.expr), b.clone()), rule: got.rule, changed: true }) }
+        let r = radicals_to_powers(right)
+        if r is .Some(got) { return .Some(Found { expr: .Div(a.clone(), bx(got.expr)), rule: got.rule, changed: true }) }
+        return .None
+    }
+    if expr is .Neg(a) {
+        let inner = try { child(a)? } catch { _ => return .None }
+        let got = radicals_to_powers(inner)
+        if got is .Some(found_item) { return .Some(Found { expr: .Neg(bx(found_item.expr)), rule: found_item.rule, changed: true }) }
+    }
+    .None
+}
+
+/// Rewrite fractional exponents as radicals, one power per step.
+priv fn powers_to_radicals(expr: quotient_engine.ast.Expr) -> Option<Found> {
+    if expr is .Pow(a, b) {
+        let base = try { child(a)? } catch { _ => return .None }
+        let exp = try { child(b)? } catch { _ => return .None }
+        if fraction_parts(exp.clone()) is .Some(parts) {
+            let m = parts[0u64]
+            let n = parts[1u64]
+            let degree = if n < 0 { -n } else { n }
+            let numerator = if n < 0 { -m } else { m }
+            let inside = if numerator == 1 || numerator == -1 { base.clone() } else { power(base.clone(), num(if numerator < 0 { -numerator } else { numerator })) }
+            let root = radical(inside, degree)
+            if numerator < 0 {
+                return .Some(Found { expr: .Div(bx(num(1)), bx(root)), rule: .Simplify, changed: true })
+            }
+            return .Some(Found { expr: root, rule: .Simplify, changed: true })
+        }
+        let l = powers_to_radicals(base)
+        if l is .Some(got) { return .Some(Found { expr: .Pow(bx(got.expr), b.clone()), rule: got.rule, changed: true }) }
+        let r = powers_to_radicals(exp)
+        if r is .Some(got) { return .Some(Found { expr: .Pow(a.clone(), bx(got.expr)), rule: got.rule, changed: true }) }
+        return .None
+    }
+    if expr is .Add(items) {
+        let got = powers_to_radicals(.Mul(items.clone()))
+        if got is .Some(f) {
+            if f.expr is .Mul(out) { return .Some(Found { expr: .Add(out), rule: f.rule, changed: true }) }
+        }
+        return .None
+    }
+    if expr is .Mul(items) {
+        let i = 0u64
+        for item in items {
+            let got = powers_to_radicals(item.clone())
+            if got is .Some(found_item) {
+                let out: Vec<quotient_engine.ast.Expr> = []
+                let k = 0u64
+                for other in items {
+                    if k == i { out.push(found_item.expr.clone()) } else { out.push(other.clone()) }
+                    k += 1u64
+                }
+                let rebuilt: quotient_engine.ast.Expr = if expr is .Mul(_) { .Mul(out) } else { .Add(out) }
+                return .Some(Found { expr: rebuilt, rule: found_item.rule, changed: true })
+            }
+            i += 1u64
+        }
+        return .None
+    }
+    if expr is .Div(a, b) {
+        let left = try { child(a)? } catch { _ => return .None }
+        let right = try { child(b)? } catch { _ => return .None }
+        let l = powers_to_radicals(left)
+        if l is .Some(got) { return .Some(Found { expr: .Div(bx(got.expr), b.clone()), rule: got.rule, changed: true }) }
+        let r = powers_to_radicals(right)
+        if r is .Some(got) { return .Some(Found { expr: .Div(a.clone(), bx(got.expr)), rule: got.rule, changed: true }) }
+        return .None
+    }
+    if expr is .Neg(a) {
+        let inner = try { child(a)? } catch { _ => return .None }
+        let got = powers_to_radicals(inner)
+        if got is .Some(found_item) { return .Some(Found { expr: .Neg(bx(found_item.expr)), rule: found_item.rule, changed: true }) }
+    }
+    if expr is .Call(name, args) {
+        let i = 0u64
+        for item in args {
+            let got = powers_to_radicals(item.clone())
+            if got is .Some(found_item) {
+                let out: Vec<quotient_engine.ast.Expr> = []
+                let k = 0u64
+                for other in args {
+                    if k == i { out.push(found_item.expr.clone()) } else { out.push(other.clone()) }
+                    k += 1u64
+                }
+                return .Some(Found { expr: .Call(name.clone(), out), rule: found_item.rule, changed: true })
+            }
+            i += 1u64
+        }
+    }
+    .None
+}
+
+priv fn has_radical(expr: quotient_engine.ast.Expr) -> bool {
+    if expr is .Call(name, args) {
+        if name == "sqrt" || name == "cbrt" || name == "root" { return true }
+        for item in args { if has_radical(item.clone()) { return true } }
+        return false
+    }
+    if expr is .Pow(a, b) {
+        let left = try { child(a)? } catch { _ => return false }
+        let right = try { child(b)? } catch { _ => return false }
+        return has_radical(left) || has_radical(right)
+    }
+    if expr is .Div(a, b) {
+        let left = try { child(a)? } catch { _ => return false }
+        let right = try { child(b)? } catch { _ => return false }
+        return has_radical(left) || has_radical(right)
+    }
+    if expr is .Add(items) {
+        for item in items { if has_radical(item.clone()) { return true } }
+        return false
+    }
+    if expr is .Mul(items) {
+        for item in items { if has_radical(item.clone()) { return true } }
+        return false
+    }
+    if expr is .Neg(a) {
+        let inner = try { child(a)? } catch { _ => return false }
+        return has_radical(inner)
+    }
+    false
+}
+
+priv fn convert_all(start: quotient_engine.ast.Expr, to_powers: bool, mut log: quotient_engine.steps.StepLog) -> str fails { ExpError } {
+    let current = start.clone()
+    let count = 0u64
+    while count < MAX_STEPS {
+        let got = if to_powers { radicals_to_powers(current.clone()) } else { powers_to_radicals(current.clone()) }
+        let .Some(found_item) = got else { break }
+        record(mut log, found_item.rule, current.clone(), found_item.expr.clone())?
+        current = found_item.expr.clone()
+        count += 1u64
+    }
+    text_of(current)?
+}
+
+/// Decimal text of a number literal, possibly negative, or none.
+/// Decimal expansion of a rational, or none when it repeats.
+priv fn rational_decimal(r: quotient_engine.rational.Rational) -> Option<str> {
+    let n = quotient_engine.rational.Rational.numerator(r)
+    let d = quotient_engine.rational.Rational.denominator(r)
+    let sign = if n.is_neg() { "-" } else { "" }
+    let mag = n.abs()
+    let whole = mag.div(d.clone()) ?? std.bigint.BigInt.zero()
+    let mut_rem = mag.rem(d.clone()) ?? std.bigint.BigInt.zero()
+    if mut_rem.is_zero() { return .Some(join([sign, whole.to_str()])) }
+    let ten = std.bigint.BigInt.from_i64(10)
+    let out = std.bytes.Bytes.new()
+    out.push_str(sign)
+    out.push_str(whole.to_str())
+    out.push_str(".")
+    let count = 0u64
+    while !mut_rem.is_zero() {
+        let scaled = mut_rem.mul(ten.clone())
+        out.push_str((scaled.div(d.clone()) ?? std.bigint.BigInt.zero()).to_str())
+        mut_rem = scaled.rem(d.clone()) ?? std.bigint.BigInt.zero()
+        count += 1u64
+        if count > 60u64 { return .None }
+    }
+    .Some(std.bytes.Bytes.into_str(move out) ?? "")
+}
+
+priv fn decimal_text(expr: quotient_engine.ast.Expr) -> Option<str> {
+    if expr is .Num(r) { return rational_decimal(r) }
+    if expr is .Div(a, b) {
+        let top = try { child(a)? } catch { _ => return .None }
+        let bottom = try { child(b)? } catch { _ => return .None }
+        if top is .Num(n) && bottom is .Num(d) {
+            if quotient_engine.rational.Rational.is_zero(d.clone()) { return .None }
+            let q = try { quotient_engine.rational.Rational.div(n, d)? } catch { _ => return .None }
+            return rational_decimal(q)
+        }
+    }
+    if expr is .Float(f) { return .Some(std.text.show(f)) }
+    if expr is .Neg(inner) {
+        let c = try { child(inner)? } catch { _ => return .None }
+        let .Some(text) = decimal_text(c) else { return .None }
+        if text.starts_with("-") { return .Some(text) }
+        return .Some(join(["-", text]))
+    }
+    .None
+}
+
+priv fn digits_only(text: str) -> bool {
+    if text.is_empty() { return false }
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn view(text: str, from: u64, to: u64) -> str {
+    (std.text.get_view(text, from, to) ?? "").to_owned()
+}
+
+/// Write a decimal number in scientific notation.
+priv fn to_scientific(text: str, mut log: quotient_engine.steps.StepLog) -> str fails { ExpError } {
+    let negative = text.starts_with("-")
+    let body = if negative { view(text, 1u64, text.len()) } else { text.clone() }
+    let dot = body.len()
+    let i = 0u64
+    while i < body.len() {
+        if body.byte(i) == 46u8 { dot = i; break }
+        i += 1u64
+    }
+    let whole = view(body, 0u64, dot)
+    let frac = if dot < body.len() { view(body, dot + 1u64, body.len()) } else { "" }
+    if !digits_only(whole) && !whole.is_empty() { fail .BadInput }
+    if !frac.is_empty() && !digits_only(frac) { fail .BadInput }
+    if whole.is_empty() && frac.is_empty() { fail .BadInput }
+    let all = join([whole.clone(), frac])
+    // position of the first nonzero digit
+    let first = all.len()
+    let k = 0u64
+    while k < all.len() {
+        if all.byte(k) != 48u8 { first = k; break }
+        k += 1u64
+    }
+    if first == all.len() {
+        return "0"
+    }
+    let mut_end = all.len()
+    while mut_end > first + 1u64 && all.byte(mut_end - 1u64) == 48u8 { mut_end -= 1u64 }
+    let significant = view(all, first, mut_end)
+    let exponent = whole.len().to_i64() - first.to_i64() - 1
+    let mantissa = if significant.len() == 1u64 { significant.clone() } else { join([view(significant, 0u64, 1u64), ".", view(significant, 1u64, significant.len())]) }
+    let sign = if negative { "-" } else { "" }
+    let result = if exponent == 0 { join([sign.clone(), mantissa]) } else { join([sign.clone(), mantissa, " * 10^", std.text.show(exponent)]) }
+    let before = join([sign, body])
+    let _ = try { log.push(.Evaluate, quotient_engine.steps.snapshot(before, before), quotient_engine.steps.snapshot(result, result))? } catch { _ => fail .Limit }
+    result
+}
+
+/// Read a * 10^e and write it as an ordinary decimal.
+priv fn from_scientific(mantissa: str, exponent: i64, mut log: quotient_engine.steps.StepLog) -> str fails { ExpError } {
+    let negative = mantissa.starts_with("-")
+    let body = if negative { view(mantissa, 1u64, mantissa.len()) } else { mantissa.clone() }
+    let dot = body.len()
+    let i = 0u64
+    while i < body.len() {
+        if body.byte(i) == 46u8 { dot = i; break }
+        i += 1u64
+    }
+    let whole = view(body, 0u64, dot)
+    let frac = if dot < body.len() { view(body, dot + 1u64, body.len()) } else { "" }
+    let digits = join([whole.clone(), frac])
+    if !digits_only(digits) { fail .BadInput }
+    // decimal point position counted from the left of digits
+    let point = whole.len().to_i64() + exponent
+    let sign = if negative { "-" } else { "" }
+    let result: str = ""
+    if point <= 0 {
+        let zeros = ""
+        let z = point
+        while z < 0 { zeros = join([zeros, "0"]); z += 1 }
+        result = join([sign, "0.", zeros, digits])
+    } else if point >= digits.len().to_i64() {
+        let zeros = ""
+        let z = point - digits.len().to_i64()
+        while z > 0 { zeros = join([zeros, "0"]); z -= 1 }
+        result = join([sign, digits, zeros])
+    } else {
+        let p = point.to_u64()
+        result = join([sign, view(digits, 0u64, p), ".", view(digits, p, digits.len())])
+    }
+    // trim trailing zeros after a decimal point and leading zeros
+    let cleaned = trim_decimal(result)
+    let before = join([mantissa.clone(), " * 10^", std.text.show(exponent)])
+    let _ = try { log.push(.Evaluate, quotient_engine.steps.snapshot(before, before), quotient_engine.steps.snapshot(cleaned, cleaned))? } catch { _ => fail .Limit }
+    cleaned
+}
+
+priv fn trim_decimal(text: str) -> str {
+    if !text.contains(".") { return text.clone() }
+    let end = text.len()
+    while end > 0u64 && text.byte(end - 1u64) == 48u8 { end -= 1u64 }
+    if end > 0u64 && text.byte(end - 1u64) == 46u8 { end -= 1u64 }
+    view(text, 0u64, end)
+}
+
+/// If the expression is m * 10^e, return the mantissa text and exponent.
+priv fn scientific_parts(expr: quotient_engine.ast.Expr) -> Option<Vec<str>> {
+    if expr is .Mul(items) && items.len() == 2u64 {
+        let .Some(m) = decimal_text(items[0u64].clone()) else { return .None }
+        let p = items[1u64].clone()
+        if p is .Pow(a, b) {
+            let base = try { child(a)? } catch { _ => return .None }
+            let exp = try { child(b)? } catch { _ => return .None }
+            if as_int(base) is .Some(10) {
+                if as_int(exp) is .Some(e) { return .Some([m, std.text.show(e)]) }
+            }
+        }
+        return .None
+    }
+    if expr is .Pow(a, b) {
+        let base = try { child(a)? } catch { _ => return .None }
+        let exp = try { child(b)? } catch { _ => return .None }
+        if as_int(base) is .Some(10) {
+            if as_int(exp) is .Some(e) { return .Some(["1", std.text.show(e)]) }
+        }
+    }
+    .None
+}
+
+fn parse_one(source: str) -> quotient_engine.ast.Expr fails { ExpError } {
+    let parsed = match quotient_engine.parser.parse(source) {
+        .Ok(doc) => doc,
+        .Err(_) => fail .Parse,
+    }
+    if parsed.statements.len() != 1u64 { fail .Statement }
+    parsed.statements[0u64].expression.clone()
+}
+
+/// Evaluate an exponent request.
+/// A bare expression applies the exponent rules one step at a time. When no
+/// rule applies and the expression holds a radical, radicals become
+/// fractional exponents; a fractional exponent with no radical becomes a
+/// radical. scientific(x) writes x in scientific notation, and a value
+/// already written as m * 10^e is written back as an ordinary decimal.
+pub fn evaluate(source: str) -> ExpResult fails { ExpError } {
+    let expr = parse_one(source)?
+    let log = quotient_engine.steps.StepLog.new()
+    if expr is .Call(name, args) && args.len() == 1u64 {
+        if name == "scientific" {
+            if scientific_parts(args[0u64].clone()) is .Some(parts) {
+                let e = std.num.parse_i64(parts[1u64]) ?? 0
+                let text = try { from_scientific(parts[0u64].clone(), e, mut log)? } catch { e2 => fail e2 }
+                return ExpResult { text: text, steps: log }
+            }
+            let .Some(value) = decimal_text(args[0u64].clone()) else { fail .BadInput }
+            let text = to_scientific(value, mut log)?
+            return ExpResult { text: text, steps: log }
+        }
+        if name == "radical" || name == "to_radical" {
+            let text = convert_all(args[0u64].clone(), false, mut log)?
+            return ExpResult { text: text, steps: log }
+        }
+        if name == "fractional" || name == "to_fractional" {
+            let text = convert_all(args[0u64].clone(), true, mut log)?
+            return ExpResult { text: text, steps: log }
+        }
+        if name == "exponents" || name == "exponent_rules" {
+            let text = apply_rules(args[0u64].clone(), mut log)?
+            return ExpResult { text: text, steps: log }
+        }
+    }
+    if scientific_parts(expr.clone()) is .Some(parts) {
+        let e = std.num.parse_i64(parts[1u64]) ?? 0
+        let text = try { from_scientific(parts[0u64].clone(), e, mut log)? } catch { e2 => fail e2 }
+        return ExpResult { text: text, steps: log }
+    }
+    let ruled = apply_rules(expr.clone(), mut log)?
+    let after = parse_one(ruled)?
+    if has_radical(after.clone()) {
+        let text = convert_all(after, true, mut log)?
+        return ExpResult { text: text, steps: log }
+    }
+    let text = convert_all(after, false, mut log)?
+    ExpResult { text: text, steps: log }
+}
